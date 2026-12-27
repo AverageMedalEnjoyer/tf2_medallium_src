@@ -588,7 +588,7 @@ void CJiggleBones::BuildJiggleTransformations( int boneIndex, float currenttime,
 
 		data->lastBoingPos = goalBasePosition;
 
-				float speed;
+		float speed;
 		if ( vel.IsZero() )
 		{
 			vel = Vector( 0, 0, 1.0f );

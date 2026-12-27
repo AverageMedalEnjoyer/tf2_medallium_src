@@ -24,6 +24,7 @@
 	#include "halloween/merasmus/merasmus_trick_or_treat_prop.h"
 	#include "tf_robot_destruction_robot.h"
 	#include "tf_generic_bomb.h"
+	#include "tf_gamerules.h"
 #endif
 
 #ifdef CLIENT_DLL
@@ -151,8 +152,14 @@ public:
 				SetAbsVelocity( vec3_origin );
 
 				// Put the projectile to sleep while we wait for the cl_interp window to expire (keeps the dlight effect in sync)
+				// The client's cl_interp is unvalidated so clamp it
 				CBaseEntity *pOwner = GetOwnerEntity();
-				float flLerpAmount = Q_atof( engine->GetClientConVarValue( pOwner->entindex(), "cl_interp" ) );
+				float flLerpAmount = 0.f;
+				if ( pOwner && pOwner->IsPlayer() )
+				{
+					flLerpAmount = Q_atof( engine->GetClientConVarValue( pOwner->entindex(), "cl_interp" ) );
+					flLerpAmount = clamp( flLerpAmount, 0.f, tf_fireball_max_lifetime.GetFloat() );
+				}
 				SetContextThink( &CTFProjectile_BallOfFire::ExpireDelayThink, gpGlobals->curtime + flLerpAmount, "ExpireDelayThink" );
 			}
 			else
@@ -232,6 +239,7 @@ public:
 		}
 
 		// Die if we hit a thing that's not a player, building, or projectile target
+		ApplyProjectileImpulseToPhysicsProp( pOther, GetAbsVelocity(), GetAbsOrigin(), 2.0f );
 		StopAndFizzle();
 	}
 
@@ -276,7 +284,10 @@ public:
 		CBaseEntity *pOwner = GetOwnerEntity();
 		CTFPlayer* pTFOwner = ToTFPlayer( pOwner );
 		CTFPlayer *pTFPlayer = ToTFPlayer( pTarget );
-		
+
+		if ( !pOwner )
+			return;
+
 		if ( pOwner->InSameTeam( pTarget ) )
 		{
 			if ( pTFPlayer )
@@ -291,9 +302,6 @@ public:
 			return;
 
 		m_vecHitPlayers.AddToTail( nEntIndex );
-
-		if ( !pOwner )
-			return;
 
 		if ( !pTarget->IsAlive() )
 			return;

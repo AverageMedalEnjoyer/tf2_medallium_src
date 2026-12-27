@@ -1365,6 +1365,18 @@ bool C_TFRagdoll::IsRagdollVisible()
 
 	return true;
 }
+
+//-----------------------------------------------------------------------------
+// 
+//-----------------------------------------------------------------------------
+ShadowType_t C_TFRagdoll::ShadowCastType( void )
+{
+	if ( m_bCloaked )
+		return SHADOWS_NONE;
+
+	return BaseClass::ShadowCastType();
+}
+
 #define DISSOLVE_FADE_IN_START_TIME			0.0f
 #define DISSOLVE_FADE_IN_END_TIME			1.0f
 #define DISSOLVE_FADE_OUT_MODEL_START_TIME	1.9f
@@ -1560,7 +1572,8 @@ void C_TFRagdoll::ClientThink( void )
 		if ( vVelocity.LengthSqr() == 0.f )
 		{
 			m_bBatted = false;
-			IGameEvent *event = gameeventmanager->CreateEvent( "scout_slamdoll_landed" );
+			// The player may not exist on this client (never networked to us, or disconnected).
+			IGameEvent *event = m_hPlayer ? gameeventmanager->CreateEvent( "scout_slamdoll_landed" ) : NULL;
 			if ( event )
 			{
 				Vector absOrigin = GetAbsOrigin();
@@ -1719,6 +1732,16 @@ void CSpyInvisProxy::OnBind( C_BaseEntity *pBaseEntity )
 		C_TFPlayer *pOwningPlayer = ToTFPlayer( pBaseEntity->GetOwnerEntity() );
 
 		C_TFRagdoll *pRagdoll = dynamic_cast< C_TFRagdoll* >( pBaseEntity );
+		if ( !pRagdoll )
+		{
+			// check move parent and owner for cosmetics attached to the ragdoll
+			pRagdoll = dynamic_cast< C_TFRagdoll* >( pBaseEntity->GetMoveParent() );
+			if ( !pRagdoll )
+			{
+				pRagdoll = dynamic_cast< C_TFRagdoll* >( pBaseEntity->GetOwnerEntity() );
+			}
+		}
+
 		if ( pRagdoll && pRagdoll->IsCloaked() )
 		{
 			fInvis = pRagdoll->GetPercentInvisible();
@@ -2311,30 +2334,31 @@ EXPOSE_INTERFACE( CProxyBenefactorLevel, IMaterialProxy, "BenefactorLevel" IMATE
 
 //-----------------------------------------------------------------------------
 // Purpose: Used for scaling the oscilloscope on the Rescue Ranger
-// Flattens the Wave when the player has insufficent energy to rescue buildings
+// Flattens the Wave when the player has insufficient energy to rescue buildings
 // Wave has horizontal scrolling whose speed and direction can be controlled from material proxy
 //-----------------------------------------------------------------------------
 
 class CProxyBuildingRescueLevel : public CResultProxy
 {
 public:
-// Add this member (default to something safe)
-    float m_flScrollSpeed = -0.1f;
+	// Add this member (default to something safe)
+	float m_flScrollSpeed = -0.1f;
 
-    virtual bool Init( IMaterial *pMaterial, KeyValues *pKeyValues )
-    {
-        // Call base init first if needed
-        if ( !CResultProxy::Init( pMaterial, pKeyValues ) )
-            return false;
+	virtual bool Init( IMaterial *pMaterial, KeyValues *pKeyValues )
+	{
+		// Call base init first if needed
+		if ( !CResultProxy::Init( pMaterial, pKeyValues ) )
+			return false;
 
-        // pKeyValues points to the { "screenScrollRate" "#" ... } subkey
-        if ( pKeyValues )
-        {
-            m_flScrollSpeed = pKeyValues->GetFloat( "screenScrollRate", -0.1f );  // fallback if missing
-        }
+		// pKeyValues points to the { "screenScrollRate" "#" ... } subkey
+		if ( pKeyValues )
+		{
+			m_flScrollSpeed = pKeyValues->GetFloat( "screenScrollRate", -0.1f );  // fallback if missing
+		}
 
-        return true;
-    }
+		return true;
+	}
+
 	void OnBind( void *pC_BaseEntity )
 	{
 		Assert( m_pResult );
@@ -2377,7 +2401,6 @@ public:
 
 		MatrixBuildTranslation( temp, center.x, center.y, 0.0f );
 		MatrixMultiply( temp, mat, mat );
-
 
 		float flScrollSpeed = m_flScrollSpeed;
 
@@ -5948,17 +5971,6 @@ bool C_TFPlayer::IsPlayerOnSteamFriendsList( C_BasePlayer *pPlayer )
 	return false;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-void C_TFPlayer::PreThink( void )
-{
-	// Update timers.
-	UpdateTimers();
-
-	// Pass through to the base class think.
-	BaseClass::PreThink();
-}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -10256,6 +10268,13 @@ void C_TFPlayer::CreateBoneAttachmentsFromWearables( C_TFRagdoll *pRagdoll, bool
 		pAttachment->m_iTeamNum = pRagdoll->GetRagdollTeam();
 		pAttachment->m_nSkin = pItem->GetSkin();
 		pAttachment->AttachEntityToBone( this, -1, Vector(0,0,0), QAngle(0,0,0) );
+
+		if ( pRagdoll->IsCloaked() )
+		{
+			// cosmetics fade out with the cloaked corpse via the cloak pass, but that doesn't cover shadows
+			pAttachment->AddEffects( EF_NOSHADOW );
+			pAttachment->CreateShadow();	// recompute - Initialize() above already made one
+		}
 		
 		if ( pEconItemView )
 		{
@@ -10692,6 +10711,17 @@ bool C_TFPlayer::ShouldDrawSpyAsDisguised()
 	return false;
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+void C_TFPlayer::PreThink( void )
+{
+	// Update timers.
+	UpdateTimers();
+
+	// Pass through to the base class think.
+	BaseClass::PreThink();
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
