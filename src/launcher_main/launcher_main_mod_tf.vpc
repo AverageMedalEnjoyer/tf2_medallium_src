@@ -16,7 +16,7 @@ $Project "Launcher Main (Mod TF)"
 {
     $Folder "Resource Files" [$WINDOWS]
     {
-        $File   "launcher_main_tf2_medallium.rc"
+        $File   "launcher_main_mod_tf.rc"
         $File   "res\tf2_medallium.ico"
     }
 }

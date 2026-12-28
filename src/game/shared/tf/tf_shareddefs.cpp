@@ -1795,7 +1795,7 @@ const char *TranslateWeaponEntForClass( const char *pszName, int iClass )
 		// Guard against an out-of-bounds class index reading past the end of pszClassWpn[].
 		if ( iClass < 0 || iClass >= TF_LAST_NORMAL_CLASS )
 		{
-			Warning( false, "TranslateWeaponEntForClass: iClass %d out of range", iClass );
+			Warning( "TranslateWeaponEntForClass: iClass %d out of range\n", iClass );
 			return pszName;
 		}
 
