@@ -1403,8 +1403,8 @@ void CPopulationManager::RestorePlayerCurrency ()
 	{
 		CTFPlayer *pPlayer = playerVector[i];
 
-		// Bots get a bonus to their starting currency for being bots
-		int nBotBonus = ( pPlayer->IsBot() && pPlayer->GetTeamNumber() == TF_TEAM_PVE_DEFENDERS ) ? 1000 : 0;
+		// Bots get a bonus to their starting currency and after every completed wave for being bots
+		int nBotBonus = pPlayer->IsBot() ? 1000 * ( (int)m_iCurrentWaveIndex + 1 ) : 0;
 
 		// deduct any cash that has already been spent
 		int spentCurrency = GetPlayerCurrencySpent( pPlayer );

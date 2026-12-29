@@ -16,6 +16,9 @@
 #include "tf_weapon_flamethrower.h"
 #include "tf_weapon_sniperrifle.h"
 #include "tf_weapon_compound_bow.h"
+#include "tf_weapon_grenadelauncher.h"
+#include "tf_weapon_pipebomblauncher.h"
+#include "movevars_shared.h"
 #include "bot/tf_bot.h"
 #include "bot/tf_bot_manager.h"
 #include "bot/behavior/tf_bot_behavior.h"
@@ -44,7 +47,6 @@ ConVar tf_bot_notice_backstab_min_range( "tf_bot_notice_backstab_min_range", "10
 ConVar tf_bot_notice_backstab_max_range( "tf_bot_notice_backstab_max_range", "750", FCVAR_CHEAT );
 
 ConVar tf_bot_arrow_elevation_rate( "tf_bot_arrow_elevation_rate", "0.0001", FCVAR_CHEAT, "When firing arrows at far away targets, this is the degree/range slope to raise our aim" );
-ConVar tf_bot_ballistic_elevation_rate( "tf_bot_ballistic_elevation_rate", "0.01", FCVAR_CHEAT, "When lobbing grenades at far away targets, this is the degree/range slope to raise our aim" );
 
 ConVar tf_bot_hitscan_range_limit( "tf_bot_hitscan_range_limit", "1800", FCVAR_CHEAT );
 
@@ -74,6 +76,8 @@ ActionResult< CTFBot >	CTFBotMainAction::OnStart( CTFBot *me, Action< CTFBot > *
 	m_priorYaw = 0.0f;
 
 	m_isWaitingForFullReload = false;
+	m_isReloadingStickies = false;
+	m_isUnloadingClip = false;
 
 	// if bot is already dead at this point, make sure it's dead
 	// check for !IsAlive because bot could be DYING
@@ -124,6 +128,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 		 me->IsPlayerClass( TF_CLASS_SOLDIER ) &&
 		 me->GetHealth() > 100 &&
 		 me->m_nextBlastJumpAllowed.IsElapsed() &&
+		 !TFGameRules()->InSetup() &&
 		 !me->IsMiniBoss() &&					// No MVM giants
 		 !me->HasTheFlag() )					// No MVM bomb carrier
 	{
@@ -137,7 +142,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 				me->Weapon_OwnsThisType( "tf_weapon_rocketlauncher" ) );
 
 			// Make sure we have enough ammo to blast jump...
-			if ( rocket && me->GetAmmoCount( rocket->GetPrimaryAmmoType() ) > 0 )
+			if ( rocket && rocket->Clip1() > 0 && me->GetAmmoCount( rocket->GetPrimaryAmmoType() ) > 0 )
 			{
 				const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
 				bool bInCombat = ( threat && threat->IsVisibleRecently() && threat->GetEntity() );
@@ -176,8 +181,10 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 				}
 				else if ( !bInCombat )
 				{
+					const float kMinTravelDistance = 800.0f;
 					const PathFollower *path = me->GetCurrentPath();
-					if ( path && path->IsValid() && path->GetCurrentGoal() )
+					if ( path && path->IsValid() && path->GetCurrentGoal() &&
+						 ( path->GetEndPosition() - me->GetAbsOrigin() ).IsLengthGreaterThan( kMinTravelDistance ) )
 					{
 						const float kLookAhead = 300.0f;
 						Vector start = me->GetAbsOrigin();
@@ -209,20 +216,6 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 						if ( !preferredDir.IsZero() )
 							preferredDir.NormalizeInPlace();
 					}
-
-					// Fallback if path is missing/invalid
-					if ( preferredDir.IsZero() )
-					{
-						preferredDir = me->GetLocomotionInterface()->GetMotionVector();
-						if ( preferredDir.IsZero() )
-						{
-							Vector forward;
-							me->EyeVectors( &forward );
-							preferredDir = forward;
-							preferredDir.z = 0.0f;
-							preferredDir.NormalizeInPlace();
-						}
-					}
 				}
 
 				// Only accept spots whose arcs actually point a preferable direction
@@ -234,7 +227,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 
 					if ( spot )
 					{
-						return SuspendFor( new CTFBotBlastJump( spot, bWantDivebomb ),
+						return SuspendFor( new CTFBotBlastJump( *spot, bWantDivebomb ),
 										   bWantDivebomb ? "Doing a divebomb blast jump" : "Doing a roll out blast jump" );
 					}
 				}
@@ -389,16 +382,13 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 	FireWeaponAtEnemy( me );
 	//Dodge( me );
 
-	if ( me->IsPlayerClass( TF_CLASS_DEMOMAN ) )
-	{
-		// dont auto reload, so we fire stickies fast
-		me->SetAutoReload( false );
-	}
-	else
-	{
-		// reload weapons
-		me->SetAutoReload( true );
-	}
+	MonitorStickies( me );
+
+	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
+	CTFWeaponBase *myWeapon = me->m_Shared.GetActiveTFWeapon();
+	const bool isSpammingStickies = threat && threat->IsVisibleRecently() && !m_isReloadingStickies &&
+									myWeapon && myWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) && myWeapon->Clip1() > 0;
+	me->SetAutoReload( !isSpammingStickies );
 
 	return Continue();
 }
@@ -733,6 +723,119 @@ EventDesiredResult< CTFBot > CTFBotMainAction::OnOtherKilled( CTFBot *me, CBaseC
 
 
 //---------------------------------------------------------------------------------------------
+// Pipes and stickies are launched slightly upwards, and slowed down by the physics
+const float PipeLaunchUpwardSpeed = 200.0f;
+const float PipeLaunchSpeedScale = 0.9f;
+
+
+//---------------------------------------------------------------------------------------------
+static float GetPipeLaunchSpeed( CTFWeaponBaseGun *launcher, float chargeTime )
+{
+	float speed;
+
+	CTFPipebombLauncher *stickyLauncher = dynamic_cast< CTFPipebombLauncher * >( launcher );
+	if ( stickyLauncher )
+	{
+		speed = RemapValClamped( chargeTime, 0.0f, stickyLauncher->GetChargeMaxTime(), TF_PIPEBOMB_MIN_CHARGE_VEL, TF_PIPEBOMB_MAX_CHARGE_VEL );
+	}
+	else
+	{
+		speed = launcher->GetProjectileSpeed();
+	}
+
+	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( launcher, speed, mult_projectile_range );
+	return speed;
+}
+
+
+//---------------------------------------------------------------------------------------------
+static float GetStickyChargeTime( CTFPipebombLauncher *launcher, float range )
+{
+	const float maxChargeTime = 1.5f;
+	const float sinTwiceLaunchAngle = 0.866f;	// 30 degrees
+
+	const float speedSq = GetCurrentGravity() * range / ( sinTwiceLaunchAngle * Square( PipeLaunchSpeedScale ) );
+	const float forwardSpeed = FastSqrt( MAX( speedSq - Square( PipeLaunchUpwardSpeed ), 0.0f ) );
+
+	const float chargeTime = RemapValClamped( forwardSpeed, GetPipeLaunchSpeed( launcher, 0.0f ), GetPipeLaunchSpeed( launcher, FLT_MAX ), 0.0f, launcher->GetChargeMaxTime() );
+	return MIN( chargeTime, maxChargeTime );
+}
+
+
+//---------------------------------------------------------------------------------------------
+static Vector ComputePipeAimSpot( CTFBot *me, const Vector &spot, float launchSpeed, float *flightTime = NULL )
+{
+	const Vector to = spot - me->EyePosition();
+	const float range = MAX( to.Length2D(), 1.0f );
+	const float gravity = GetCurrentGravity();
+
+	const float speedSq = Square( PipeLaunchSpeedScale ) * ( Square( launchSpeed ) + Square( PipeLaunchUpwardSpeed ) );
+	const float root = Square( speedSq ) - gravity * ( gravity * Square( range ) + 2.0f * to.z * speedSq );
+
+	const float slope = ( root > 0.0f ) ? ( speedSq - FastSqrt( root ) ) / ( gravity * range ) : speedSq / ( gravity * range );
+	const float launchAngle = atan( slope );
+
+	if ( flightTime )
+	{
+		*flightTime = range / ( FastSqrt( speedSq ) * cos( launchAngle ) );
+	}
+
+	const float maxPitch = DEG2RAD( 80.0f );
+	const float pitch = clamp( launchAngle - (float)atan2( PipeLaunchUpwardSpeed, launchSpeed ), -maxPitch, maxPitch );
+
+	Vector aimSpot = me->EyePosition() + Vector( to.x, to.y, 0.0f );
+	aimSpot.z += tan( pitch ) * range;
+	return aimSpot;
+}
+
+
+//---------------------------------------------------------------------------------------------
+static Vector SelectPipeTargetPoint( CTFBot *me, CTFWeaponBaseGun *launcher, const CBaseCombatCharacter *subject )
+{
+	CTFPipebombLauncher *stickyLauncher = dynamic_cast< CTFPipebombLauncher * >( launcher );
+	const float chargeTime = stickyLauncher ? GetStickyChargeTime( stickyLauncher, me->GetRangeTo( subject->GetAbsOrigin() ) ) : 0.0f;
+	const float launchSpeed = GetPipeLaunchSpeed( launcher, chargeTime );
+
+	Vector target = subject->WorldSpaceCenter();
+	if ( subject->IsBaseObject() )
+	{
+		return ComputePipeAimSpot( me, target, launchSpeed );
+	}
+
+	float leadScale = 1.0f;
+	switch( me->GetDifficulty() )
+	{
+	case CTFBot::EASY:		leadScale = 0.0f;	break;
+	case CTFBot::NORMAL:	leadScale = 0.5f;	break;
+	case CTFBot::HARD:		leadScale = 0.85f;	break;
+	}
+
+	float flightTime;
+	ComputePipeAimSpot( me, target, launchSpeed, &flightTime );
+
+	Vector lead = leadScale * MIN( flightTime, 1.0f ) * subject->GetAbsVelocity();
+	lead.z = 0.0f;
+
+	trace_t trace;
+	NextBotTraceFilterIgnoreActors filter( NULL, COLLISION_GROUP_NONE );
+	UTIL_TraceLine( target, target + lead, MASK_SOLID_BRUSHONLY, &filter, &trace );
+	target = trace.endpos;
+
+	if ( stickyLauncher )
+	{
+		const float maxDrop = 300.0f;
+		UTIL_TraceLine( target, target - Vector( 0, 0, maxDrop ), MASK_SOLID_BRUSHONLY, &filter, &trace );
+		if ( trace.DidHit() && me->IsLineOfFireClear( trace.endpos + Vector( 0, 0, 10.0f ) ) )
+		{
+			target = trace.endpos;
+		}
+	}
+
+	return ComputePipeAimSpot( me, target, launchSpeed );
+}
+
+
+//---------------------------------------------------------------------------------------------
 /**
  * Given a subject, return the world space position we should aim at
  */
@@ -742,6 +845,12 @@ Vector CTFBotMainAction::SelectTargetPoint( const INextBot *meBot, const CBaseCo
 
 	if ( subject )
 	{
+		CTFWeaponBase *activeWeapon = me->m_Shared.GetActiveTFWeapon();
+		if ( activeWeapon && ( activeWeapon->IsWeapon( TF_WEAPON_GRENADELAUNCHER ) || activeWeapon->IsWeapon( TF_WEAPON_CANNON ) || activeWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) ) )
+		{
+			return SelectPipeTargetPoint( me, assert_cast< CTFWeaponBaseGun * >( activeWeapon ), subject );
+		}
+
 		// if our subject is a sentry gun, aim at it's "eye position", which is updated based on the sentry's level
 		if ( subject->IsBaseObject() )
 		{
@@ -898,29 +1007,6 @@ Vector CTFBotMainAction::SelectTargetPoint( const INextBot *meBot, const CBaseCo
 				Vector imperfectAimSpot = desiredAimSpot + error * s * up + error * c * side;
 
 				return imperfectAimSpot;
-			}
-
-			if ( myWeapon->IsWeapon( TF_WEAPON_GRENADELAUNCHER ) ||
-				 myWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) )
-			{
-				Vector toThreat = subject->GetAbsOrigin() - me->GetAbsOrigin();
-				float threatRange = toThreat.NormalizeInPlace();
-				float elevationAngle = threatRange * tf_bot_ballistic_elevation_rate.GetFloat();
-
-				if ( elevationAngle > 45.0f )
-				{
-					// ballistic range maximum at 45 degrees - aiming higher would decrease the range
-					elevationAngle = 45.0f;
-				}
-
-				float s, c;
-				FastSinCos( elevationAngle * M_PI / 180.0f, &s, &c );
-
-				if ( c > 0.0f ) 
-				{
-					float elevation = threatRange * s / c;
-					return subject->WorldSpaceCenter() + Vector( 0, 0, elevation );
-				}
 			}
 		}
 	}
@@ -1133,6 +1219,21 @@ const CKnownEntity *CTFBotMainAction::GetHealerOfThreat( const CKnownEntity *thr
 
 
 //---------------------------------------------------------------------------------------------
+static bool IsHatedPlayer( CTFBot *me, CBaseEntity *who )
+{
+	CTFPlayer *player = ToTFPlayer( who );
+
+	for ( int i = 0; player && i < me->m_hatedPlayers.Count(); ++i )
+	{
+		if ( me->m_hatedPlayers[i].m_hPlayer == player )
+			return true;
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
 // return the more dangerous of the two threats to 'subject', or NULL if we have no opinion
 const CKnownEntity *CTFBotMainAction::SelectMoreDangerousThreat( const INextBot *meBot, 
 																 const CBaseCombatCharacter *subject,
@@ -1154,35 +1255,18 @@ const CKnownEntity *CTFBotMainAction::SelectMoreDangerousThreat( const INextBot 
 		return threat;
 	}
 
-    if ( me->m_hatedPlayers.Count() > 0 && me->m_flAnger > 0.2f )
-    {
-        CTFPlayer *pThreat1Player = ToTFPlayer( threat1 ? threat1->GetEntity() : NULL );
-        CTFPlayer *pThreat2Player = ToTFPlayer( threat2 ? threat2->GetEntity() : NULL );
+	if ( me->m_flAnger > 0.2f && ToTFPlayer( threat->GetEntity() ) )
+	{
+		const bool bHate1 = IsHatedPlayer( me, threat1->GetEntity() );
+		const bool bHate2 = IsHatedPlayer( me, threat2->GetEntity() );
 
-        bool bHate1 = false;
-        bool bHate2 = false;
+		// Chance to focus the hated target (Higher anger = more likely)
+		if ( bHate1 != bHate2 && me->TransientlyConsistentRandomValue( 5.0f ) < me->m_flAnger * 0.85f )
+			return bHate1 ? threat1 : threat2;
 
-        for ( int i = 0; i < me->m_hatedPlayers.Count(); ++i )
-        {
-            if ( me->m_hatedPlayers[i].m_hPlayer == pThreat1Player )
-                 bHate1 = true;
-            if ( me->m_hatedPlayers[i].m_hPlayer == pThreat2Player )
-                bHate2 = true;
-        }
-
-        // Chance to focus the hated target (Higher anger = more likely)
-        float flFocusChance = me->m_flAnger * 0.85f;
-
-        if ( bHate1 && !bHate2 && RandomFloat(0,1) < flFocusChance )
-            return threat1;
-        if ( bHate2 && !bHate1 && RandomFloat(0,1) < flFocusChance )
-            return threat2;
-        if ( bHate1 && bHate2 )
-        {
-            // Both threats are hated, just pick the closer one, but still biased.
-            return SelectCloserThreat( me, threat1, threat2 );
-        }
-    }
+		if ( bHate1 && bHate2 )
+			return SelectCloserThreat( me, threat1, threat2 );
+	}
 
  	// smarter bots first aim at the Medic healing our dangerous target
 	return GetHealerOfThreat( threat );
@@ -1386,6 +1470,158 @@ QueryResultType	CTFBotMainAction::ShouldHurry( const INextBot *meBot ) const
 
 
 //---------------------------------------------------------------------------------------------
+static bool SelectStickySpamSpot( CTFBot *me, const CKnownEntity *threat, Vector *spamSpot )
+{
+	const float minRange = 300.0f;
+	const float maxDistanceFromVictim = 300.0f;
+
+	const Vector eyes = me->EyePosition();
+	const Vector lastKnownSpot = threat->GetLastKnownPosition() + Vector( 0, 0, 10.0f );
+
+	trace_t trace;
+	NextBotTraceFilterIgnoreActors filter( NULL, COLLISION_GROUP_NONE );
+	UTIL_TraceLine( eyes, lastKnownSpot, MASK_SOLID_BRUSHONLY, &filter, &trace );
+
+	*spamSpot = trace.endpos;
+	return eyes.DistTo( trace.endpos ) > minRange && lastKnownSpot.DistTo( trace.endpos ) < maxDistanceFromVictim;
+}
+
+
+//---------------------------------------------------------------------------------------------
+void CTFBotMainAction::FireStickybombLauncher( CTFBot *me, CTFPipebombLauncher *launcher, const CKnownEntity *threat, bool hasLineOfFire )
+{
+	if ( launcher->GetWeaponProjectileType() == TF_PROJECTILE_PIPEBOMB_PRACTICE )
+		return;
+
+	const float threatRange = me->GetRangeTo( threat->GetLastKnownPosition() );
+
+	if ( launcher->Clip1() <= 0 )
+	{
+		m_isReloadingStickies = true;
+		return;
+	}
+
+	if ( m_isReloadingStickies )
+	{
+		const int volley = MIN( 3, launcher->GetMaxClip1() );
+		const float closeRange = 400.0f;
+		if ( launcher->Clip1() < volley && me->GetAmmoCount( launcher->GetPrimaryAmmoType() ) > 0 && threatRange > closeRange )
+			return;
+
+		m_isReloadingStickies = false;
+	}
+
+	const bool isCharging = launcher->GetChargeBeginTime() > 0.0f;
+	const float desiredChargeTime = GetStickyChargeTime( launcher, threatRange );
+
+	Vector aimSpot;
+	if ( hasLineOfFire )
+	{
+		aimSpot = SelectTargetPoint( me, threat->GetEntity()->MyCombatCharacterPointer() );
+	}
+	else
+	{
+		const int reserve = 2;
+		if ( me->IsDifficulty( CTFBot::EASY ) || threat->GetEntity()->IsBaseObject() || ( !isCharging && launcher->Clip1() <= reserve ) )
+			return;
+
+		Vector spamSpot;
+		if ( !SelectStickySpamSpot( me, threat, &spamSpot ) )
+			return;
+
+		aimSpot = ComputePipeAimSpot( me, spamSpot, GetPipeLaunchSpeed( launcher, desiredChargeTime ) );
+		me->GetBodyInterface()->AimHeadTowards( aimSpot, IBody::CRITICAL, 0.3f, NULL, "Spamming stickies where our victim went" );
+	}
+
+	Vector forward;
+	me->EyeVectors( &forward );
+
+	Vector toAimSpot = aimSpot - me->EyePosition();
+	toAimSpot.NormalizeInPlace();
+	const float aimDot = DotProduct( forward, toAimSpot );
+
+	if ( !isCharging )
+	{
+		const float roughlyOnTarget = 0.9f;
+		if ( aimDot < roughlyOnTarget )
+			return;
+
+		const float blockedRange = 200.0f;
+		if ( threatRange > blockedRange && !me->IsLineOfFireClear( me->EyePosition() + blockedRange * toAimSpot ) )
+			return;
+
+		me->PressFireButton();
+		return;
+	}
+
+	const float onTarget = 0.996f;
+	const float maxAimTime = 0.5f;
+	const float chargeTime = gpGlobals->curtime - launcher->GetChargeBeginTime();
+	if ( chargeTime < desiredChargeTime - 0.05f || ( aimDot < onTarget && chargeTime < desiredChargeTime + maxAimTime ) )
+	{
+		me->PressFireButton();
+	}
+}
+
+
+//---------------------------------------------------------------------------------------------
+void CTFBotMainAction::MonitorStickies( CTFBot *me )
+{
+	if ( !me->IsPlayerClass( TF_CLASS_DEMOMAN ) )
+		return;
+
+	bool isTooClose;
+	if ( me->ShouldDetonateStickies( &isTooClose ) )
+	{
+		if ( !m_detonateTimer.HasStarted() )
+		{
+			float reactionTime = 0.0f;
+			switch( me->GetDifficulty() )
+			{
+			case CTFBot::EASY:		reactionTime = 0.5f;	break;
+			case CTFBot::NORMAL:	reactionTime = 0.25f;	break;
+			case CTFBot::HARD:		reactionTime = 0.1f;	break;
+			}
+
+			m_detonateTimer.Start( reactionTime );
+		}
+		else if ( m_detonateTimer.IsElapsed() )
+		{
+			m_detonateTimer.Invalidate();
+			me->PressAltFireButton();
+		}
+
+		return;
+	}
+
+	m_detonateTimer.Invalidate();
+
+	if ( isTooClose )
+	{
+		const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
+		if ( threat )
+		{
+			Vector away = me->GetAbsOrigin() - threat->GetLastKnownPosition();
+			away.z = 0.0f;
+			away.NormalizeInPlace();
+
+			const float retreatStep = 100.0f;
+			const Vector feet = me->GetLocomotionInterface()->GetFeet();
+			const Vector retreatSpot = feet + retreatStep * away;
+			if ( me->GetLocomotionInterface()->IsPotentiallyTraversable( feet, retreatSpot ) && !me->GetLocomotionInterface()->HasPotentialGap( feet, retreatSpot ) )
+			{
+				me->ReleaseForwardButton();
+				me->ReleaseLeftButton();
+				me->ReleaseRightButton();
+				me->ReleaseBackwardButton();
+				me->GetLocomotionInterface()->Approach( retreatSpot );
+			}
+		}
+	}
+}
+
+
+//---------------------------------------------------------------------------------------------
 void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 {
 	if ( !me->IsAlive() )
@@ -1463,15 +1699,14 @@ void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 	if ( threat == NULL || !threat->GetEntity() || !threat->IsVisibleRecently() )
 		return;
 
+	CTFPipebombLauncher *stickyLauncher = dynamic_cast< CTFPipebombLauncher * >( myWeapon );
+
 	// don't shoot through windows/etc
-	if ( !me->IsLineOfFireClear( threat->GetEntity()->EyePosition() ) )
-	{
-		if ( !me->IsLineOfFireClear( threat->GetEntity()->WorldSpaceCenter() ) )
-		{
-			if ( !me->IsLineOfFireClear( threat->GetEntity()->GetAbsOrigin() ) )
-				return;
-		}
-	}
+	const bool hasLineOfFire = me->IsLineOfFireClear( threat->GetEntity()->EyePosition() ) ||
+							   me->IsLineOfFireClear( threat->GetEntity()->WorldSpaceCenter() ) ||
+							   me->IsLineOfFireClear( threat->GetEntity()->GetAbsOrigin() );
+	if ( !hasLineOfFire && !stickyLauncher )
+		return;
 
 	// if our target is uber'd, most weapons are useless - unless we're in MvM, where invuln tanking is valuable
 	if ( TFGameRules() && !( TFGameRules()->IsMannVsMachineMode() && me->GetTeamNumber() == TF_TEAM_PVE_INVADERS ) )
@@ -1481,7 +1716,8 @@ void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 		{
 			if ( !myWeapon->IsWeapon( TF_WEAPON_ROCKETLAUNCHER ) &&
 				!myWeapon->IsWeapon( TF_WEAPON_GRENADELAUNCHER ) &&
-				!myWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) &
+				!myWeapon->IsWeapon( TF_WEAPON_CANNON ) &&
+				!myWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) &&
 				!myWeapon->IsWeapon( TF_WEAPON_ROCKETLAUNCHER_DIRECTHIT ) )
 			{
 				// firing would just waste ammo, so don't
@@ -1493,47 +1729,36 @@ void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 	if ( me->GetIntentionInterface()->ShouldAttack( me, threat ) == ANSWER_NO )
 		return;
 
-    if ( TFGameRules()->InSetup() )
-    {
-	    // wait until the gates open
-    	bool bBotInRespawnRoom = false;
-	    bool bThreatInRespawnRoom = false;
+	if ( me->IsWaitingForSetup( threat ) )
+		return;
 
-    	// Check if the bot itself is in a respawn room
-	    CTFNavArea *myArea = me->GetLastKnownArea();
-	    if ( myArea )
-	    {
-		    int spawnRoomFlag = ( me->GetTeamNumber() == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
-		    if ( myArea->HasAttributeTF( spawnRoomFlag ) )
-		    {
-			    bBotInRespawnRoom = true;
-		    }
-    	}
+	if ( stickyLauncher )
+	{
+		FireStickybombLauncher( me, stickyLauncher, threat, hasLineOfFire );
+		return;
+	}
 
-	    // Check if the threat is in a respawn room
-		if ( threat )
-        {
-	        CBaseEntity *pThreat = threat->GetEntity();
-	        if ( pThreat )
-	        {
-		        CTFNavArea *threatArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( pThreat->GetAbsOrigin() );
-		        if ( threatArea )
-		        {
-			        int threatTeam = pThreat->GetTeamNumber();
-			        int threatSpawnFlag = ( threatTeam == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
-	    		    if ( threatArea->HasAttributeTF( threatSpawnFlag ) )
-	    		    {
-	    		    	bThreatInRespawnRoom = true;
-	    		    }
-	    	    }
-    	    }
+	if ( myWeapon->AutoFiresFullClip() )
+	{
+		if ( myWeapon->Clip1() >= myWeapon->GetMaxClip1() || me->GetAmmoCount( myWeapon->GetPrimaryAmmoType() ) <= 0 )
+		{
+			m_isUnloadingClip = true;
+		}
+		else if ( myWeapon->Clip1() <= 0 )
+		{
+			m_isUnloadingClip = false;
 		}
 
-	    if ( bBotInRespawnRoom || bThreatInRespawnRoom )
-	    {
-	    	return;
-	    }
-    }
+		if ( m_isUnloadingClip )
+		{
+			me->ReleaseFireButton();
+		}
+		else
+		{
+			me->PressFireButton( 0.3f );
+		}
+		return;
+	}
 
 	if ( myWeapon->IsMeleeWeapon() )
 	{
@@ -1644,6 +1869,14 @@ void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 					}
 				}
 
+				if ( myWeapon->IsWeapon( TF_WEAPON_CANNON ) )
+				{
+					CTFGrenadeLauncher *cannon = assert_cast< CTFGrenadeLauncher * >( myWeapon );
+					const bool isFuseLit = gpGlobals->curtime - cannon->GetChargeBeginTime() < cannon->GetChargeMaxTime() - 0.01f;
+					if ( isFuseLit )
+						return;
+				}
+
 				me->PressFireButton();
 			}
 		}
@@ -1732,47 +1965,8 @@ QueryResultType	CTFBotMainAction::ShouldRetreat( const INextBot *bot ) const
 	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
 
 	// don't retreat during setup time, since we're always safe
-    if ( TFGameRules()->InSetup() )
-    {
-	    // wait until the gates open
-    	bool bBotInRespawnRoom = false;
-	    bool bThreatInRespawnRoom = false;
-
-    	// Check if the bot itself is in a respawn room
-	    CTFNavArea *myArea = me->GetLastKnownArea();
-	    if ( myArea )
-	    {
-		    int spawnRoomFlag = ( me->GetTeamNumber() == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
-		    if ( myArea->HasAttributeTF( spawnRoomFlag ) )
-		    {
-			    bBotInRespawnRoom = true;
-		    }
-    	}
-
-	    // Check if the threat is in a respawn room
-		if ( threat )
-        {
-	        CBaseEntity *pThreat = threat->GetEntity();
-	        if ( pThreat )
-	        {
-		        CTFNavArea *threatArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( pThreat->GetAbsOrigin() );
-		        if ( threatArea )
-		        {
-			        int threatTeam = pThreat->GetTeamNumber();
-			        int threatSpawnFlag = ( threatTeam == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
-	    		    if ( threatArea->HasAttributeTF( threatSpawnFlag ) )
-	    		    {
-	    		    	bThreatInRespawnRoom = true;
-	    		    }
-	    	    }
-    	    }
-		}
-
-	    if ( bBotInRespawnRoom || bThreatInRespawnRoom )
-	    {
-			return ANSWER_NO;
-	    }
-    }
+	if ( me->IsWaitingForSetup( threat ) )
+		return ANSWER_NO;
 
 	// if we're an undercover spy, don't blow our cover
 	if ( me->IsPlayerClass( TF_CLASS_SPY ) )
@@ -1905,9 +2099,10 @@ void CTFBotMainAction::Dodge( CTFBot *me )
 */
 
 //-----------------------------------------------------------------------------------------
-CTFBotBlastJump::CTFBotBlastJump( const BlastJumpSpot_t *spot, bool bCombat )
+CTFBotBlastJump::CTFBotBlastJump( const BlastJumpSpot_t &spot, bool bCombat )
 {
-	m_spot           = spot;
+	m_spotOrigin     = spot.m_origin;
+	m_validDirs      = spot.m_validDirs;
 	m_bCombat        = bCombat;
 	m_state          = APPROACH;
 	m_jumpDir        = vec3_origin;
@@ -1916,16 +2111,26 @@ CTFBotBlastJump::CTFBotBlastJump( const BlastJumpSpot_t *spot, bool bCombat )
 }
 
 //-----------------------------------------------------------------------------------------
+void CTFBotBlastJump::OnEnd( CTFBot *me, Action< CTFBot > *next )
+{
+	me->m_bIsBlastJumping = false;
+
+	const int maxRememberedSpots = 4;
+	me->m_usedBlastJumpOrigins.AddToTail( m_spotOrigin );
+	if ( me->m_usedBlastJumpOrigins.Count() > maxRememberedSpots )
+	{
+		me->m_usedBlastJumpOrigins.Remove( 0 );
+	}
+}
+
+//-----------------------------------------------------------------------------------------
 ActionResult< CTFBot > CTFBotBlastJump::OnStart( CTFBot *me, Action< CTFBot > *prior )
 {
-	if ( !m_spot || m_spot->m_validDirs.Count() == 0 )
+	if ( m_validDirs.Count() == 0 )
 		return Done( "No valid spot" );
 
-	if ( me->IsRangeGreaterThan( m_spot->m_origin, 500.0f ) )
-	{
-		me->m_bIsBlastJumping = false;
+	if ( me->IsRangeGreaterThan( m_spotOrigin, 500.0f ) )
 		return Done( "Selected blast-jump spot is farther than 500 units" );
-	}
 
 	Vector desiredDir = vec3_origin;
 
@@ -1958,14 +2163,14 @@ ActionResult< CTFBot > CTFBotBlastJump::OnStart( CTFBot *me, Action< CTFBot > *p
 	}
 
 	float bestDot = -2.0f;
-	m_jumpDir = m_spot->m_validDirs[0];
-	for ( int i = 0; i < m_spot->m_validDirs.Count(); ++i )
+	m_jumpDir = m_validDirs[0];
+	for ( int i = 0; i < m_validDirs.Count(); ++i )
 	{
-		float d = DotProduct( m_spot->m_validDirs[i], desiredDir );
+		float d = DotProduct( m_validDirs[i], desiredDir );
 		if ( d > bestDot )
 		{
 			bestDot   = d;
-			m_jumpDir = m_spot->m_validDirs[i];
+			m_jumpDir = m_validDirs[i];
 		}
 	}
 
@@ -1983,13 +2188,10 @@ ActionResult< CTFBot > CTFBotBlastJump::OnStart( CTFBot *me, Action< CTFBot > *p
 
 	CTFBotPathCost cost( me, FASTEST_ROUTE );
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
-	m_path.Compute( me, m_spot->m_origin, cost );
+	m_path.Compute( me, m_spotOrigin, cost );
 
 	if ( !m_path.IsValid() || m_path.GetLength() > 750.0f )
-	{
-		me->m_bIsBlastJumping = false;
 		return Done( "No valid short path to blast-jump spot" );
-	}
 
 	m_repathTimer.Start( 1.0f );
 
@@ -2002,38 +2204,25 @@ ActionResult< CTFBot > CTFBotBlastJump::Update( CTFBot *me, float interval )
 	CTFWeaponBase *rocket = dynamic_cast< CTFWeaponBase * >(
 		me->Weapon_OwnsThisType( "tf_weapon_rocketlauncher" ) );
 
-	if ( !rocket ||
-		 me->GetHealth() <= 100 ||
-		 me->GetAmmoCount( rocket->GetPrimaryAmmoType() ) <= 0 )
-	{
-		me->m_bIsBlastJumping = false;
-		
-		if ( m_spot )
-		{
-			me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-			if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-				me->m_usedBlastJumpOrigins.Remove( 0 );
-		}
-		me->m_usedBlastJumpOrigins.RemoveAll();
+	if ( !rocket )
+		return Done( "No rocket launcher" );
 
-		return Done( "No rocket launcher, ammo, or low health." );
+	if ( m_state == APPROACH )
+	{
+		if ( me->GetHealth() <= 100 || me->GetAmmoCount( rocket->GetPrimaryAmmoType() ) <= 0 )
+			return Done( "No ammo or low health" );
+
+		if ( m_approachTimer.IsElapsed() )
+			return Done( "Could not path to blast-jump spot within 5 seconds" );
 	}
 
-	if ( m_state == APPROACH && m_approachTimer.IsElapsed() )
+	if ( me->GetActiveTFWeapon() != rocket )
 	{
-		me->m_bIsBlastJumping = false;
-		if ( m_spot )
-		{
-			me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-			if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-				me->m_usedBlastJumpOrigins.Remove( 0 );
-		}
-		me->m_usedBlastJumpOrigins.RemoveAll();
-		return Done( "Could not path to blast-jump spot within 5 seconds" );
+		me->Weapon_Switch( rocket );
 	}
 
 	// The moment we enter the radius of the spot, start the automatic cancel timer.
-	if ( !m_bEnteredSpotRadius && me->IsRangeLessThan( m_spot->m_origin, 120.0f ) )
+	if ( !m_bEnteredSpotRadius && me->IsRangeLessThan( m_spotOrigin, 120.0f ) )
 	{
 		m_bEnteredSpotRadius = true;
 		if ( !m_failSafeTimer.HasStarted() )
@@ -2058,20 +2247,8 @@ ActionResult< CTFBot > CTFBotBlastJump::Update( CTFBot *me, float interval )
 			m_airborneTimer.Invalidate();
 		}
 
-		if ( m_failSafeTimer.IsElapsed() && !m_bHasLeftGround )
-		{
-			me->m_bIsBlastJumping = false;
-			
-			if ( m_spot )
-			{
-				me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-				if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-					me->m_usedBlastJumpOrigins.Remove( 0 );
-			}
-			me->m_usedBlastJumpOrigins.RemoveAll();
-
+		if ( m_failSafeTimer.HasStarted() && m_failSafeTimer.IsElapsed() && !m_bHasLeftGround )
 			return Done( "Our blast jump failed, cancelling." );
-		}
 	}
 
 	// Keep moving along our blast jump trace arc while airborne
@@ -2087,37 +2264,27 @@ ActionResult< CTFBot > CTFBotBlastJump::Update( CTFBot *me, float interval )
 			if ( m_repathTimer.IsElapsed() )
 			{
 				CTFBotPathCost cost( me, FASTEST_ROUTE );
-				m_path.Compute( me, m_spot->m_origin, cost );
-				
+				m_path.Compute( me, m_spotOrigin, cost );
+
 				if ( !m_path.IsValid() || m_path.GetLength() > 750.0f )
-				{
-					me->m_bIsBlastJumping = false;
-					if ( m_spot )
-					{
-						me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-						if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-							me->m_usedBlastJumpOrigins.Remove( 0 );
-					}
-					me->m_usedBlastJumpOrigins.RemoveAll();
 					return Done( "Cannot path to blast jump spot" );
-				}
 
 				m_repathTimer.Start( 1.0f );
 			}
 			m_path.Update( me );
 
-			if ( me->IsRangeLessThan( m_spot->m_origin, 120.0f ) )
+			if ( me->IsRangeLessThan( m_spotOrigin, 120.0f ) )
 			{
 				Vector aimPos = me->GetAbsOrigin() - m_jumpDir * 22.0f + Vector( 0, 0, 3.0f );
 				me->GetBodyInterface()->AimHeadTowards(
 					aimPos, IBody::CRITICAL, 0.25f, NULL, "Getting ready for blast jump." );
 			}
 
-			if ( me->IsRangeLessThan( m_spot->m_origin, 40.0f ) )
+			if ( me->IsRangeLessThan( m_spotOrigin, 40.0f ) )
 			{
 				if ( rocket->Clip1() <= 0 )
 				{
-					me->Weapon_Switch( rocket );
+					me->PressReloadButton();
 					break;
 				}
 
@@ -2189,16 +2356,6 @@ ActionResult< CTFBot > CTFBotBlastJump::Update( CTFBot *me, float interval )
 
 			if ( me->GetLocomotionInterface()->IsOnGround() )
 			{
-				me->m_bIsBlastJumping = false;
-
-				if ( m_spot )
-				{
-					me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-					if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-						me->m_usedBlastJumpOrigins.Remove( 0 );
-				}
-				me->m_usedBlastJumpOrigins.RemoveAll();
-
 				return Done( "We landed after our blast jump, return back to normal behavior." );
 			}
 			break;
@@ -2211,15 +2368,8 @@ ActionResult< CTFBot > CTFBotBlastJump::Update( CTFBot *me, float interval )
 //-----------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotBlastJump::OnLandOnGround( CTFBot *me, CBaseEntity *ground )
 {
-    me->m_bIsBlastJumping = false;
-
-	if ( m_spot )
-	{
-		me->m_usedBlastJumpOrigins.AddToTail( m_spot->m_origin );
-		if ( me->m_usedBlastJumpOrigins.Count() > 4 )
-			me->m_usedBlastJumpOrigins.Remove( 0 );
-	}
-	me->m_usedBlastJumpOrigins.RemoveAll();
+	if ( m_state != IN_AIR )
+		return TryContinue();
 
 	return TryDone( RESULT_IMPORTANT, "Landed, back to normal behavior" );
 }

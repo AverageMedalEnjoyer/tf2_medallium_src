@@ -20,6 +20,7 @@ CTFBotStickybombSentrygun::CTFBotStickybombSentrygun( CObjectSentrygun *sentrygu
 {
 	m_sentrygun = sentrygun;
 	m_hasGivenAim = false;
+	m_givenYaw = m_givenPitch = m_givenCharge = 0.0f;
 }
 
 
@@ -220,8 +221,8 @@ ActionResult< CTFBot >	CTFBotStickybombSentrygun::Update( CTFBot *me, float inte
 			QAngle angles;
 			VectorAngles( toSentry, angles );
 
-			float bestYaw = 0.0f;
-			float bestPitch = 0.0f;
+			float bestYaw = angles.y;
+			float bestPitch = angles.x;
 			float bestCharge = 1.0f;
 
 			const int trials = 100;
@@ -232,7 +233,7 @@ ActionResult< CTFBot >	CTFBotStickybombSentrygun::Update( CTFBot *me, float inte
 				float pitch = RandomFloat( -85.0f, 85.0f );
 
 				float charge = 0.0f;
-				if ( toSentry.IsLengthGreaterThan( tf_bot_sticky_base_range.GetBool() ) )
+				if ( toSentry.IsLengthGreaterThan( tf_bot_sticky_base_range.GetFloat() ) )
 				{
 					charge = RandomFloat( 0.1f, 1.0f );
 

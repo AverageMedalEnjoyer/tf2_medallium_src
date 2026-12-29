@@ -41,6 +41,9 @@ private:
 
 	PathFollower		m_path;
 	CountdownTimer		m_repathTimer;
+	CountdownTimer		m_lingerTimer;
+	CountdownTimer		m_upgradeCheckTimer;
+	CountdownTimer		m_readyTimer;
 	Vector				m_goalPos;
 	bool				m_bHasGoal;
 };
@@ -95,8 +98,12 @@ public:
 	virtual const char *GetName( void ) const	{ return "MVMBuyUpgrades"; }
 
 private:
+	ActionResult< CTFBot > Finish( CTFBot *me, const char *reason );
+
 	PathFollower		m_path;
 	CountdownTimer		m_repathTimer;
+	CountdownTimer		m_giveUpTimer;
+	int					m_nFailedPurchases;
 };
 
 #endif // TF_BOT_MVM_DEFENDERS_H

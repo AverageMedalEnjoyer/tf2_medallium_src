@@ -137,6 +137,7 @@ public:
 	bool WasPointJustLost( void ) const;							// return true if we just lost territory recently
 	bool AreAllPointsUncontestedSoFar( void ) const;				// return true if no enemy has contested any point yet
 	bool IsPointBeingCaptured( CTeamControlPoint *point ) const;	// return true if the given point is being captured
+	bool IsEnemyCapturingPoint( CTeamControlPoint *point ) const;
 	bool IsAnyPointBeingCaptured( void ) const;						// return true if any point is being captured
 	bool IsNearPoint( CTeamControlPoint *point ) const;				// return true if we are within a short travel distance of the current point
 	float GetTimeLeftToCapture( void ) const;						// return time left to capture the point before we lose the game
@@ -363,6 +364,7 @@ public:
     bool HasNearbyBuffedTeammate( float flRange = 900.0f ) const;
 	bool IsOnObjective() const;
     bool IsAdvantageousEngagement( const CKnownEntity *threat ) const;
+	bool IsWaitingForSetup( const CKnownEntity *threat = NULL ) const;
 
     void UpdateCombatMovement();
 	void StartCombatStrafe();
@@ -380,15 +382,16 @@ public:
 
     bool            m_bIsBlastJumping;
 
-    void UpdateStickybombLauncher();
-    bool ShouldUseStickybombLauncher() const;
-    void AimStickybombLauncher( const CKnownEntity *threat );
-    void DetonateStickies();
-    bool StickiesNearEnemies() const;
+	CTFWeaponBase *SelectDemomanLauncher( CTFWeaponBase *primary, CTFWeaponBase *secondary, const CKnownEntity *threat );
+	bool ShouldDetonateStickies( bool *isTooClose ) const;	// return true if our armed stickies would hurt an enemy. 'isTooClose' is set if they would, but they'd hurt us too much as well.
 
-    CountdownTimer m_stickyLastEnemySeenTimer;
-    CountdownTimer m_stickyAimHoldTimer;
-    bool m_bStickyCombatActive;
+	CountdownTimer m_ignoreMedicTimer;
+	CountdownTimer m_ignoreCivilianTimer;
+	CountdownTimer m_ignoreAmmoTimer;
+	CountdownTimer m_ignoreHealthTimer;
+	CountdownTimer m_weaponCommitTimer;
+
+	bool m_bIsAggressiveFromBuff;
 
     void UpdateDoubleJump();
     bool TryStartDoubleJump();

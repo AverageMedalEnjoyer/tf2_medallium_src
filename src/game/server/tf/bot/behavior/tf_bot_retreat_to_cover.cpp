@@ -168,6 +168,7 @@ ActionResult< CTFBot >	CTFBotRetreatToCover::OnStart( CTFBot *me, Action< CTFBot
 	}
 
 	m_waitInCoverTimer.Start( m_hideDuration );
+	m_giveUpTimer.Start( m_hideDuration + 10.0f );
 
 	// if I'm a spy, cloak and disguise while I retreat
 	if ( me->IsPlayerClass( TF_CLASS_SPY ) )
@@ -193,13 +194,16 @@ ActionResult< CTFBot >	CTFBotRetreatToCover::Update( CTFBot *me, float interval 
 	if ( ShouldRetreat( me ) == ANSWER_NO )
 		return Done( "No longer need to retreat" );
 
+	if ( m_giveUpTimer.IsElapsed() )
+		return Done( "Retreating for too long" );
+
 	// attack while retreating
 	me->EquipBestWeaponForThreat( threat );
 
 	// reload while moving to cover
 	bool isDoingAFullReload = false;
 	CTFWeaponBase *myPrimary = (CTFWeaponBase *)me->Weapon_GetSlot( TF_WPN_TYPE_PRIMARY );
-	if ( myPrimary && me->GetAmmoCount( TF_AMMO_PRIMARY ) > 0 && me->IsBarrageAndReloadWeapon( myPrimary ) )
+	if ( myPrimary && me->GetActiveTFWeapon() == myPrimary && me->GetAmmoCount( TF_AMMO_PRIMARY ) > 0 && me->IsBarrageAndReloadWeapon( myPrimary ) )
 	{
 		if ( myPrimary->Clip1() < myPrimary->GetMaxClip1() )
 		{

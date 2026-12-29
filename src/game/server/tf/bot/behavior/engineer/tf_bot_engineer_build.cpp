@@ -12,6 +12,7 @@
 #include "tf_gamerules.h"
 #include "tf_weapon_builder.h"
 #include "bot/tf_bot.h"
+#include "bot/behavior/tf_bot_mvm_defenders.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_entrance.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
@@ -62,7 +63,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuild::Update( CTFBot *me, float interval )
 		bool bSentryDone = ( pSentry && !pSentry->IsBuilding() && !pSentry->IsPlacing() && pSentry->GetUpgradeLevel() >= 2 );
 		bool bDispenserDone = ( pDispenser && !pDispenser->IsBuilding() && !pDispenser->IsPlacing() && pDispenser->GetUpgradeLevel() >= 1 );
 
-		if ( bSentryDone && bDispenserDone )
+		if ( bSentryDone && bDispenserDone && !CTFBotMVMBuyUpgrades::IsPossible( me ) )
 		{
 			if ( TFGameRules()->UsePlayerReadyStatusMode() &&
 				 !TFGameRules()->IsPlayerReady( me->entindex() ) )

@@ -67,6 +67,8 @@ private:
     CountdownTimer m_attemptHealTimer;
 	IntervalTimer  m_beamFailTimer;				// Time since we last had a successful heal
 	bool           m_bCommittedToPatient;
+	CHandle< CTFPlayer > m_abandonedPatient;
+	CountdownTimer m_abandonedPatientTimer;
 };
 
 inline bool CTFBotMedicHeal::IsPatientRunning( void ) const

@@ -48,8 +48,18 @@ float CTFBotBody::GetHeadAimSubjectLeadTime( void ) const
 
 	// Hitscan weapons usually hit the target instantly, so we don't need to lead our shots at all.
 	CTFWeaponBase *pWeapon = me->GetActiveTFWeapon();
-	if ( pWeapon && me->IsHitScanWeapon( pWeapon ) )
+	if ( !pWeapon || me->IsHitScanWeapon( pWeapon ) || pWeapon->IsMeleeWeapon() || pWeapon->IsWeapon( TF_WEAPON_MEDIGUN ) )
 		return 0.0f;
+
+	switch ( pWeapon->GetWeaponID() )
+	{
+	case TF_WEAPON_GRENADELAUNCHER:
+	case TF_WEAPON_CANNON:
+	case TF_WEAPON_PIPEBOMBLAUNCHER:
+	case TF_WEAPON_ROCKETLAUNCHER:
+	case TF_WEAPON_COMPOUND_BOW:
+		return 0.0f;
+	}
 
 	// Only lead when we actually have a enemy to lead.
 	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat( false );

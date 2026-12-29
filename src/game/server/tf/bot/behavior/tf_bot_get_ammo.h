@@ -32,6 +32,7 @@ private:
 	PathFollower m_path;
 	CHandle< CBaseEntity > m_ammo;
 	bool m_isGoalDispenser;
+	CountdownTimer m_approachTimer;
 };
 
 

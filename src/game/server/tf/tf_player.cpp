@@ -12206,7 +12206,7 @@ void CTFPlayer::Event_Killed( const CTakeDamageInfo &info )
 	{
 		MannVsMachineStats_PlayerEvent_Died( this );
 
-		if ( IsBot() )
+		if ( IsBot() && GetTeamNumber() == TF_TEAM_PVE_INVADERS )
 		{
 			m_nCurrency = 0;
 			if ( !IsMissionEnemy() && m_pWaveSpawnPopulator )

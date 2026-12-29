@@ -438,24 +438,17 @@ void CTFBotGetPasstimeJack::UpdateJackTarget( CTFBot *me )
 	if ( pClosest )
 	{
 		// Go get the ball
-		if ( pClosest != m_jackEntity )
+		const Vector curPos = pClosest->WorldSpaceCenter();
+		const bool bHasMoved = ( curPos - m_lastJackPos ).LengthSqr() > ( 48.0f * 48.0f );
+		const bool bIsRepathNeeded = m_repathTimer.IsElapsed() && ( bHasMoved || !m_path.IsValid() );
+
+		if ( pClosest != m_jackEntity || bIsRepathNeeded )
 		{
 			m_jackEntity = pClosest;
-			m_lastJackPos = pClosest->WorldSpaceCenter();
+			m_lastJackPos = curPos;
 			CTFBotPathCost cost( me, DEFAULT_ROUTE );
-			m_path.Compute( me, m_lastJackPos, cost );
-			m_repathTimer.Start( 0.5f );
-		}
-		else
-		{
-			Vector curPos = pClosest->WorldSpaceCenter();
-			if ( ( curPos - m_lastJackPos ).LengthSqr() > ( 48.0f * 48.0f ) )
-			{
-				m_lastJackPos = curPos;
-				CTFBotPathCost cost( me, DEFAULT_ROUTE );
-				m_path.Compute( me, curPos, cost );
-				m_repathTimer.Start( 0.5f );
-			}
+			m_path.Compute( me, curPos, cost );
+			m_repathTimer.Start( 0.3f );
 		}
 	}
 	else
@@ -555,6 +548,7 @@ ActionResult< CTFBot > CTFBotGetPasstimeJack::Update( CTFBot *me, float interval
 		m_haveJack = false;
 		m_goalEntity = NULL;
 		m_hasSelectedScoreMethod = false;
+		m_isChargingThrow = false;
 		m_isPassing = false;
 		m_passTarget = NULL;
 		return Continue();
@@ -677,8 +671,14 @@ ActionResult< CTFBot > CTFBotGetPasstimeJack::Update( CTFBot *me, float interval
 		}
 	}
 
+	if ( m_isChargingThrow )
+	{
+		UpdateChargeThrow( me );
+		return Continue();
+	}
+
 	// Regular scoring behavior
-	// 
+	//
 	// Ensure we always have a valid goal chosen while holding the JACK
 	if ( !m_goalEntity )
 	{
@@ -698,12 +698,6 @@ ActionResult< CTFBot > CTFBotGetPasstimeJack::Update( CTFBot *me, float interval
 		// SCORE_THROW: Throw our jack into the goal
 		if ( m_scoreMethod == SCORE_THROW )
 		{
-			if ( m_isChargingThrow )
-			{
-				UpdateChargeThrow( me );
-				return Continue();
-			}
-
 			const float kArrivedBackup = 80.0f;
 			if ( ( me->WorldSpaceCenter() - m_backupPos ).LengthSqr() > ( kArrivedBackup * kArrivedBackup ) )
 			{
@@ -907,7 +901,8 @@ ActionResult< CTFBot > CTFBotFollowPasstimeJackCarrier::Update( CTFBot *me, floa
 		return ChangeTo( new CTFBotGetPasstimeJack(), "JACK was dropped/I am now the JACK carrier" );
 
 	// Check if we actually have a carrier (passes, deaths, etc.)
-	if ( !m_carrier || !m_carrier->IsAlive() )
+	CTFPlayer *pCurrentCarrier = ToTFPlayer( m_carrier );
+	if ( !pCurrentCarrier || !pCurrentCarrier->IsAlive() || !pCurrentCarrier->m_Shared.HasPasstimeBall() )
 	{
 		m_carrier = NULL;
 		CBaseEntity *ent = NULL;
@@ -993,11 +988,14 @@ ActionResult< CTFBot > CTFBotFollowPasstimeJackCarrier::Update( CTFBot *me, floa
 	if ( threat && threat->GetEntity() )
 	{
 		float flDistToCarrier = ( m_carrier->WorldSpaceCenter() - threat->GetEntity()->WorldSpaceCenter() ).LengthSqr();
-		if ( flDistToCarrier < ( 700.0f * 700.0f ) || CTFBotHasBeenDamaged( static_cast<CTFBot*>( m_carrier.Get() ), 2.0f ) )
+		if ( flDistToCarrier < ( 700.0f * 700.0f ) || HasBeenDamagedRecently( ToTFPlayer( m_carrier ), 2.0f ) )
 		{
 			me->EquipBestWeaponForThreat( threat );
-			CTFBotPathCost cost( me, DEFAULT_ROUTE );
-			m_path.Compute( me, threat->GetEntity()->WorldSpaceCenter(), cost );
+			if ( !m_path.IsValid() || m_path.GetAge() > 0.5f )
+			{
+				CTFBotPathCost cost( me, DEFAULT_ROUTE );
+				m_path.Compute( me, threat->GetEntity()->WorldSpaceCenter(), cost );
+			}
 			m_path.Update( me );
 			return Continue();
 		}

@@ -10,6 +10,8 @@
 class CTFBotDefendPointBlockCapture : public Action< CTFBot >
 {
 public:
+	CTFBotDefendPointBlockCapture( CTeamControlPoint *point ) : m_point( point ) { }
+
 	virtual ActionResult< CTFBot >	OnStart( CTFBot *me, Action< CTFBot > *priorAction );
 	virtual ActionResult< CTFBot >	Update( CTFBot *me, float interval );
 	virtual ActionResult< CTFBot >	OnResume( CTFBot *me, Action< CTFBot > *interruptingAction );
@@ -30,8 +32,7 @@ public:
 private:
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
-	CTeamControlPoint *m_point;
-	CTFNavArea *m_defenseArea;
+	CHandle< CTeamControlPoint > m_point;
 
 	bool IsPointSafe( CTFBot *me );
 };

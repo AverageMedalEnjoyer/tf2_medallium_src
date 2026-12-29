@@ -8,6 +8,8 @@
 
 #include "Path/NextBotPathFollow.h"
 
+class CTFPipebombLauncher;
+
 class CTFBotMainAction : public Action< CTFBot >
 {
 public:
@@ -53,6 +55,12 @@ private:
 
 	void FireWeaponAtEnemy( CTFBot *me );
 
+	bool m_isReloadingStickies;
+	bool m_isUnloadingClip;
+	CountdownTimer m_detonateTimer;
+	void FireStickybombLauncher( CTFBot *me, CTFPipebombLauncher *launcher, const CKnownEntity *threat, bool hasLineOfFire );
+	void MonitorStickies( CTFBot *me );
+
 	CHandle< CBaseEntity > m_lastTouch;
 	float m_lastTouchTime;
 
@@ -76,14 +84,16 @@ private:
 class CTFBotBlastJump : public Action< CTFBot >
 {
 public:
-	CTFBotBlastJump( const BlastJumpSpot_t *spot, bool bCombat = false );
+	CTFBotBlastJump( const BlastJumpSpot_t &spot, bool bCombat = false );
 	virtual ActionResult< CTFBot > OnStart( CTFBot *me, Action< CTFBot > *prior );
 	virtual ActionResult< CTFBot > Update( CTFBot *me, float interval );
+	virtual void OnEnd( CTFBot *me, Action< CTFBot > *next );
 	virtual EventDesiredResult< CTFBot > OnLandOnGround( CTFBot *me, CBaseEntity *ground );
 	virtual const char *GetName() const { return "BlastJump"; }
 
 private:
-	const BlastJumpSpot_t *	m_spot;
+	Vector					m_spotOrigin;
+	CUtlVector< Vector >	m_validDirs;
 	Vector					m_jumpDir;
     bool                    m_bCombat;
 	enum State_t { APPROACH, JUMP, IN_AIR };

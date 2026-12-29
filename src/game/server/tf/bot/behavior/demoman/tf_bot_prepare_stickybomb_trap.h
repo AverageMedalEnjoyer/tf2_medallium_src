@@ -40,6 +40,7 @@ private:
 	CUtlVector< BombTargetArea > m_bombTargetAreaVector;
 	void InitBombTargetAreas( CTFBot *me );
 	CountdownTimer m_launchWaitTimer;
+	CountdownTimer m_giveUpTimer;
 };
 
 #endif // TF_BOT_PREPARE_STICKYBOMB_TRAP_H

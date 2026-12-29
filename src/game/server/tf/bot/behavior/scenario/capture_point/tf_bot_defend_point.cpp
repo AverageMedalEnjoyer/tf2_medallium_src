@@ -8,7 +8,6 @@
 #include "tf_player.h"
 #include "tf_gamerules.h"
 #include "team_control_point_master.h"
-#include "trigger_area_capture.h"
 #include "bot/tf_bot.h"
 #include "bot/behavior/scenario/capture_point/tf_bot_defend_point.h"
 #include "bot/behavior/scenario/capture_point/tf_bot_capture_point.h"
@@ -38,6 +37,7 @@ ActionResult< CTFBot >	CTFBotDefendPoint::OnStart( CTFBot *me, Action< CTFBot > 
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
 
 	m_defenseArea = NULL;
+	m_defensePoint = NULL;
 
 	// higher skilled bots prefer to seek and destroy until the time is almost up
 	static float roamChance[ CTFBot::NUM_DIFFICULTY_LEVELS ] = { 10.0f, 50.0f, 75.0f, 90.0f };
@@ -51,48 +51,24 @@ ActionResult< CTFBot >	CTFBotDefendPoint::OnStart( CTFBot *me, Action< CTFBot > 
 /**
  * Return true if we're in immediate danger of losing the point
  */
-bool CTFBotDefendPoint::IsPointThreatened( CTFBot *me )
+bool CTFBotDefendPoint::IsPointThreatened( CTFBot *me, CTeamControlPoint *point ) const
 {
-	CTeamControlPoint *point = me->GetMyControlPoint();
-
-	if ( point == NULL )
-		return false;
-
-	// the point is, or was very recently, contested
-	if ( point->LastContestedAt() > 0.0f && ( gpGlobals->curtime - point->LastContestedAt() ) < 5.0f )
-		return true;
-
 	// if we just lost a point, we should fall back and stand on the next point to defend against a rush
-	if ( me->WasPointJustLost() )
-		return true;
-
-	// if an enemy is closer to the point than we are, head them off
-	// TODO: Compare time to reach, not distance
-	Extent extent;
-	if ( GetControlPointCaptureExtent( point, extent ) )
-	{
-		for ( int i = 1; i <= gpGlobals->maxClients; ++i )
-		{
-			CTFPlayer *enemy = ToTFPlayer( UTIL_PlayerByIndex( i ) );
-			if ( !enemy || !enemy->IsAlive() || enemy->GetTeamNumber() == me->GetTeamNumber() )
-				continue;
-
-			if ( extent.Contains( enemy->GetAbsOrigin() ) )
-				return true;
-		}
-	}
-
-	return false;
+	return me->IsEnemyCapturingPoint( point ) || me->WasPointJustLost();
 }
 
 
 //---------------------------------------------------------------------------------------------
 // Are we smart enough to get on the point to block the cap
-bool CTFBotDefendPoint::WillBlockCapture( CTFBot *me ) const
+bool CTFBotDefendPoint::WillBlockCapture( CTFBot *me, CTeamControlPoint *point ) const
 {
 	if ( TFGameRules()->IsInTraining() )
 		return false;
-	
+
+	const float alwaysBlockRange = 800.0f;
+	if ( me->IsRangeLessThan( point->GetAbsOrigin(), alwaysBlockRange ) )
+		return true;
+
 	if ( me->IsDifficulty( CTFBot::EASY ) )
 		return false;
 
@@ -109,13 +85,6 @@ bool CTFBotDefendPoint::WillBlockCapture( CTFBot *me ) const
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 {
-	CTeamControlPoint *threatenedFriendly = FindThreatenedFriendlyPoint( me );
-	if ( threatenedFriendly )
-	{
-		me->ClearMyControlPoint();
-		return SuspendFor( new CTFBotDefendPointBlockCapture, "Friendly point is under attack within 800 units – blocking!" );
-	}
-
 	// King of the Hill logic
 	CTeamControlPointMaster *master = g_hControlPointMasters.Count() ? g_hControlPointMasters[0] : NULL;
 	if ( master && master->GetNumPoints() == 1 )
@@ -143,10 +112,10 @@ ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 
 	// if point in is danger - get ON the point!
 	// Don't do this in training to keep things easy for the new trainee
-	if ( IsPointThreatened( me ) && WillBlockCapture( me ) )
+	if ( IsPointThreatened( me, point ) && WillBlockCapture( me, point ) )
 	{
 		// point is being captured - get on it!
-		return SuspendFor( new CTFBotDefendPointBlockCapture, "Moving to block point capture!" );
+		return SuspendFor( new CTFBotDefendPointBlockCapture( point ), "Moving to block point capture!" );
 	}
 
 	// point is safe for the moment
@@ -158,7 +127,7 @@ ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 		return SuspendFor( new CTFBotSeekAndDestroy( uberChargeTime ), "Attacking because I'm uber'd!" );
 	}
 
-	if ( point && point->IsLocked() )
+	if ( point->IsLocked() )
 	{
 		return SuspendFor( new CTFBotSeekAndDestroy, "Seek and destroy until the point unlocks" );
 	}
@@ -182,9 +151,6 @@ ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 	if ( threat && threat->IsVisibleRecently() &&
         me->IsLineOfFireClear( threat->GetEntity()->EyePosition() ) )
 	{
-		// we're aware of an enemy
-		m_idleTimer.Reset();
-
 		if ( me->IsPlayerClass( TF_CLASS_PYRO ) )
 		{
 			// go get 'em
@@ -203,39 +169,44 @@ ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 	}
 
 	// choose where we'll defend from
-	if ( m_defenseArea == NULL || m_idleTimer.IsElapsed() )
+	if ( m_defenseArea == NULL || m_defensePoint != point || m_idleTimer.IsElapsed() )
 	{
-		m_defenseArea = SelectAreaToDefendFrom( me );
+		m_defenseArea = SelectAreaToDefendFrom( me, point );
+		m_defensePoint = point;
+		m_repathTimer.Invalidate();
 	}
 
-	if ( m_defenseArea )
+	if ( m_defenseArea == NULL )
 	{
-		if ( me->GetLastKnownArea() == m_defenseArea )
+		const float roamTime = 10.0f;
+		return SuspendFor( new CTFBotSeekAndDestroy( roamTime ), "Seek and destroy - there is nowhere to defend this point from" );
+	}
+
+	if ( me->GetLastKnownArea() == m_defenseArea )
+	{
+		// at our defense position
+		if ( CTFBotPrepareStickybombTrap::IsPossible( me ) )
 		{
-			// at our defense position
-			if ( CTFBotPrepareStickybombTrap::IsPossible( me ) )
-			{
-				return SuspendFor( new CTFBotPrepareStickybombTrap, "Laying sticky bombs!" );
-			}
+			return SuspendFor( new CTFBotPrepareStickybombTrap, "Laying sticky bombs!" );
 		}
-		else
+	}
+	else
+	{
+		// move to our desired defense position, repathing periodically to account for changing situation
+		VPROF_BUDGET( "CTFBotDefendPoint::Update( repath )", "NextBot" );
+
+		if ( m_repathTimer.IsElapsed() )
 		{
-			// move to our desired defense position, repathing periodically to account for changing situation
-			VPROF_BUDGET( "CTFBotDefendPoint::Update( repath )", "NextBot" );
+			m_repathTimer.Start( RandomFloat( 2.0f, 3.0f ) );
 
-			if ( m_repathTimer.IsElapsed() )
-			{
-				m_repathTimer.Start( RandomFloat( 2.0f, 3.0f ) ); 
-
-				CTFBotPathCost cost( me, DEFAULT_ROUTE );
-				m_path.Compute( me, m_defenseArea->GetCenter(), cost );
-			}
-
-			m_path.Update( me );
-
-			// we're not idle while we're moving to our defend position
-			m_idleTimer.Reset();
+			CTFBotPathCost cost( me, DEFAULT_ROUTE );
+			m_path.Compute( me, m_defenseArea->GetCenter(), cost );
 		}
+
+		m_path.Update( me );
+
+		// we're not idle while we're moving to our defend position
+		m_idleTimer.Reset();
 	}
 
 	return Continue();
@@ -265,7 +236,7 @@ EventDesiredResult< CTFBot > CTFBotDefendPoint::OnContact( CTFBot *me, CBaseEnti
 EventDesiredResult< CTFBot > CTFBotDefendPoint::OnStuck( CTFBot *me )
 {
 	m_path.Invalidate();
-	m_defenseArea = SelectAreaToDefendFrom( me );
+	m_defenseArea = NULL;
 	me->GetLocomotionInterface()->ClearStuckStatus();
 
 	return TryContinue();
@@ -283,7 +254,7 @@ EventDesiredResult< CTFBot > CTFBotDefendPoint::OnMoveToSuccess( CTFBot *me, con
 EventDesiredResult< CTFBot > CTFBotDefendPoint::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
 	m_path.Invalidate();
-	m_defenseArea = SelectAreaToDefendFrom( me );
+	m_defenseArea = NULL;
 	return TryContinue();
 }
 
@@ -308,7 +279,7 @@ EventDesiredResult< CTFBot > CTFBotDefendPoint::OnTerritoryLost( CTFBot *me, int
 {
 	// we lost it, fall back to next point
 	me->ClearMyControlPoint();
-	m_defenseArea = SelectAreaToDefendFrom( me );
+	m_defenseArea = NULL;
 	m_repathTimer.Invalidate();
 	m_path.Invalidate();
 
@@ -386,15 +357,9 @@ public:
 /**
  * Select the area where we will guard the point from
  */
-CTFNavArea *CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me )
+CTFNavArea *CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point )
 {
 	VPROF_BUDGET( "CTFBotDefendPoint::SelectAreaToDefendFrom", "NextBot" );
-
-	CTeamControlPoint *point = me->GetMyControlPoint();
-	if ( !point )
-	{
-		return NULL;
-	}
 
 	// decide where we will defend from
 	CUtlVector< CTFNavArea * > defenseAreas;
@@ -429,8 +394,8 @@ CTFNavArea *CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me )
 		return NULL;
 	}
 
-	// how long will we wait if we don't see any action
-	m_idleTimer.Start( RandomFloat( 10.0f, 20.0f ) );
+	// how long will we wait before we change position
+	m_idleTimer.Start( RandomFloat( 6.0f, 12.0f ) );
 
 	if ( tf_bot_defense_debug.GetBool() )
 	{
@@ -440,8 +405,17 @@ CTFNavArea *CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me )
 		}
 	}
 
-	// select one of the defense areas
-	int which = RandomInt( 0, defenseAreas.Count()-1 );
+	// select one of the defense areas, preferably away from where we are now
+	const float minMoveDistance = 300.0f;
+	const int maxTries = 5;
+	int which = 0;
+	for( int i=0; i<maxTries; ++i )
+	{
+		which = RandomInt( 0, defenseAreas.Count()-1 );
+		if ( me->IsRangeGreaterThan( defenseAreas[ which ]->GetCenter(), minMoveDistance ) )
+			break;
+	}
+
 	return defenseAreas[ which ];
 }
 

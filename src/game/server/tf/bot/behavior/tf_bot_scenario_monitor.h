@@ -19,6 +19,8 @@ public:
 private:
 	CountdownTimer m_ignoreLostFlagTimer;
 	CountdownTimer m_lostFlagTimer;
+	CountdownTimer m_restartTimer;
+	CountdownTimer m_upgradeCheckTimer;
 
 	virtual Action< CTFBot > *DesiredScenarioAndClassAction( CTFBot *me );
 };

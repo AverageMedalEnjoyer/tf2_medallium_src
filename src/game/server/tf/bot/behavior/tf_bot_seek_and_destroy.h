@@ -40,8 +40,12 @@ private:
 	CTFNavArea *ChooseGoalArea( CTFBot *me );
 	bool m_isPointLocked;
 
+	bool m_isOnlyBehavior;
+	bool IsTimeToPush( CTFBot *me ) const;
+
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
+	CountdownTimer m_engageTimer;
 	void RecomputeSeekPath( CTFBot *me );
 
 	CountdownTimer m_giveUpTimer;

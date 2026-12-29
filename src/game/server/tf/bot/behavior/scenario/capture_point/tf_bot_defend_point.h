@@ -37,10 +37,11 @@ private:
 	CountdownTimer m_idleTimer;
 
 	CTFNavArea *m_defenseArea;
-	CTFNavArea *SelectAreaToDefendFrom( CTFBot *me );
+	CHandle< CTeamControlPoint > m_defensePoint;
+	CTFNavArea *SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point );
 
-	bool IsPointThreatened( CTFBot *me );
-	bool WillBlockCapture( CTFBot *me ) const;
+	bool IsPointThreatened( CTFBot *me, CTeamControlPoint *point ) const;
+	bool WillBlockCapture( CTFBot *me, CTeamControlPoint *point ) const;
 	bool m_isAllowedToRoam;
 };
 

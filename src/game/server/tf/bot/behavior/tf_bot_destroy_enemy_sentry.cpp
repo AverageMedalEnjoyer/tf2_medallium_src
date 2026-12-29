@@ -44,11 +44,19 @@ bool FindGrenadeAim( CTFBot *me, CBaseEntity *target, float *aimYaw, float *aimP
 	float yaw = eyeAngles.y;
 	float pitch = eyeAngles.x;
 
+	CTFWeaponBaseGun *launcher = dynamic_cast< CTFWeaponBaseGun * >( me->Weapon_GetSlot( TF_WPN_TYPE_PRIMARY ) );
+	if ( !launcher || !me->IsExplosiveProjectileWeapon( launcher ) )
+	{
+		return false;
+	}
+
+	float pipebombInitVel = launcher->GetProjectileSpeed();
+	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( launcher, pipebombInitVel, mult_projectile_range );
+
 	const int trials = 10;
 	for( int t=0; t<trials; ++t )
 	{
 		// estimate impact spot
-		const float pipebombInitVel = 900.0f;
 		Vector impactSpot = me->EstimateProjectileImpactPosition( pitch, yaw, pipebombInitVel );
 
 		// check if impactSpot landed near sentry
@@ -655,6 +663,7 @@ ActionResult< CTFBot >	CTFBotDestroyEnemySentry::Update( CTFBot *me, float inter
 		{
 			// the sentry is firing on me - might as well shoot back!
 			me->EquipLongRangeWeapon();
+			me->GetBodyInterface()->AimHeadTowards( m_targetSentry, IBody::MANDATORY, 0.5f, NULL, "Aiming at the sentry that is firing at me" );
 			me->PressFireButton();
 		}
 		else if ( FindStickybombAim( me, m_targetSentry, &aimYaw, &aimPitch, &aimCharge ) )

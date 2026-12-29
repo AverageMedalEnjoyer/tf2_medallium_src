@@ -290,7 +290,8 @@ Action< CTFBot > *CTFBotScenarioMonitor::DesiredScenarioAndClassAction( CTFBot *
 			return new CTFBotMedicHeal;
 		}
 
-		if ( me->IsPlayerClass( TF_CLASS_ENGINEER ) )
+		const bool hasObjective = TFGameRules()->GetGameType() != TF_GAMETYPE_UNDEFINED || me->GetMyControlPoint() || me->GetFlagCaptureZone();
+		if ( me->IsPlayerClass( TF_CLASS_ENGINEER ) && hasObjective && !TFGameRules()->IsPasstimeMode() )
 		{
 			return new CTFBotEngineerBuild;
 		}
@@ -359,6 +360,8 @@ ActionResult< CTFBot >	CTFBotScenarioMonitor::OnStart( CTFBot *me, Action< CTFBo
 {
 	m_ignoreLostFlagTimer.Start( 20.0f );
 	m_lostFlagTimer.Invalidate();
+	m_restartTimer.Start( 1.0f );
+	m_upgradeCheckTimer.Invalidate();
 	return Continue();
 }
 
@@ -370,6 +373,19 @@ ConVar tf_bot_flag_kill_on_touch( "tf_bot_flag_kill_on_touch", "0", FCVAR_CHEAT,
 //-----------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotScenarioMonitor::Update( CTFBot *me, float interval )
 {
+	if ( GetActiveChildAction() == NULL && m_restartTimer.IsElapsed() )
+	{
+		return ChangeTo( new CTFBotScenarioMonitor, "My scenario behavior ended - starting over" );
+	}
+
+	if ( ( me->IsPlayerClass( TF_CLASS_MEDIC ) || me->IsPlayerClass( TF_CLASS_ENGINEER ) ) && m_upgradeCheckTimer.IsElapsed() )
+	{
+		m_upgradeCheckTimer.Start( 1.0f );
+
+		if ( CTFBotMVMBuyUpgrades::IsPossible( me ) )
+			return SuspendFor( new CTFBotMVMBuyUpgrades, "Between waves, buy upgrades" );
+	}
+
 	// CTF Scenario
 	if ( me->HasTheFlag() )
 	{

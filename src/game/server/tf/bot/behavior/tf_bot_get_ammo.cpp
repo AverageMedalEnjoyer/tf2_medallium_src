@@ -110,6 +110,8 @@ static CTFBot *s_possibleBot = NULL;
 static CHandle< CBaseEntity > s_possibleAmmo = NULL;
 static int s_possibleFrame = 0;
 
+static const float flIgnoreAmmoTime = 15.0f;
+
 
 //---------------------------------------------------------------------------------------------
 /**
@@ -220,6 +222,7 @@ ActionResult< CTFBot >	CTFBotGetAmmo::OnStart( CTFBot *me, Action< CTFBot > *pri
 
 	m_ammo = s_possibleAmmo;
 	m_isGoalDispenser = m_ammo->ClassMatches( "obj_dispenser*" );
+	m_approachTimer.Invalidate();
 
 	CTFBotPathCost cost( me, FASTEST_ROUTE );
 	if ( !m_path.Compute( me, m_ammo->WorldSpaceCenter(), cost ) )
@@ -298,7 +301,19 @@ ActionResult< CTFBot >	CTFBotGetAmmo::Update( CTFBot *me, float interval )
 
 	if ( !m_path.IsValid() )
 	{
-		return Done( "My path became invalid" );
+		if ( !m_approachTimer.HasStarted() )
+		{
+			m_approachTimer.Start( 1.5f );
+		}
+
+		if ( m_approachTimer.IsElapsed() )
+		{
+			me->m_ignoreAmmoTimer.Start( flIgnoreAmmoTime );
+			return Done( "My path became invalid" );
+		}
+
+		me->GetLocomotionInterface()->Approach( m_ammo->WorldSpaceCenter() );
+		return Continue();
 	}
 
 /* TODO: Rethink this. Currently creates zombie behavior loop.
@@ -329,6 +344,7 @@ EventDesiredResult< CTFBot > CTFBotGetAmmo::OnContact( CTFBot *me, CBaseEntity *
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotGetAmmo::OnStuck( CTFBot *me )
 {
+	me->m_ignoreAmmoTimer.Start( flIgnoreAmmoTime );
 	return TryDone( RESULT_CRITICAL, "Stuck trying to reach ammo" );
 }
 
@@ -343,6 +359,7 @@ EventDesiredResult< CTFBot > CTFBotGetAmmo::OnMoveToSuccess( CTFBot *me, const P
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotGetAmmo::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
+	me->m_ignoreAmmoTimer.Start( flIgnoreAmmoTime );
 	return TryDone( RESULT_CRITICAL, "Failed to reach ammo" );
 }
 

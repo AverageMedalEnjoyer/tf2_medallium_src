@@ -98,6 +98,10 @@ static CHandle< CTFPlayer > s_possibleSupport = NULL;
 static bool s_possibleIsMedic = false;
 static int s_possibleFrame = 0;
 
+static const float flWaitForMedicTime = 6.0f;
+static const float flWaitForCivilianTime = 10.0f;
+static const float flIgnoreHealthTime = 10.0f;
+
 
 //---------------------------------------------------------------------------------------------
 /** 
@@ -193,7 +197,7 @@ bool CTFBotGetHealth::IsPossible( CTFBot *me )
 	}
 
 	// Prefer Medic, then Civilian
-	if ( pBestMedic )
+	if ( pBestMedic && me->m_ignoreMedicTimer.IsElapsed() )
 	{
 		CTFBotPathCost cost( me, FASTEST_ROUTE );
 		PathFollower path;
@@ -208,7 +212,7 @@ bool CTFBotGetHealth::IsPossible( CTFBot *me )
 		}
 	}
 
-	if ( pBestCivilian )
+	if ( pBestCivilian && me->m_ignoreCivilianTimer.IsElapsed() )
 	{
 		CTFBotPathCost cost( me, FASTEST_ROUTE );
 		PathFollower path;
@@ -300,16 +304,14 @@ ActionResult< CTFBot >	CTFBotGetHealth::OnStart( CTFBot *me, Action< CTFBot > *p
 	m_bSeekingMedic = s_possibleIsMedic;
 	m_healthKit = s_possibleHealth;
 	m_isGoalDispenser = ( m_healthKit && m_healthKit->ClassMatches( "obj_dispenser*" ) );
+	m_approachTimer.Invalidate();
 
 	if ( m_hSupportTarget )
 	{
-		// Start a 15 second timer if we are waiting to be healed by a Medic.
-		// If we aren't healed by that Medic in that time, we will fallback to
+		// If we aren't healed by that Medic in time, we will fallback to
 		// our Civilian or healthkits.
-		if ( m_bSeekingMedic )
-			m_medicHealTimer.Start( 15.0f );
-		else
-			m_medicHealTimer.Invalidate();
+		m_medicHealTimer.Start( m_bSeekingMedic ? flWaitForMedicTime : flWaitForCivilianTime );
+		m_lastHealth = me->GetHealth();
 
 		CTFBotPathCost cost( me, SAFEST_ROUTE );
 		if ( !m_path.Compute( me, m_hSupportTarget->WorldSpaceCenter(), cost ) )
@@ -352,7 +354,6 @@ ActionResult< CTFBot >	CTFBotGetHealth::Update( CTFBot *me, float interval )
 			return Done( "Support target died" );
 		}
 
-		// If we are chasing a Medic and have not been healed by any Medic for 15 seconds, fallback.
 		if ( m_bSeekingMedic )
 		{
 			bool bHealedByMedic = false;
@@ -368,12 +369,27 @@ ActionResult< CTFBot >	CTFBotGetHealth::Update( CTFBot *me, float interval )
 			if ( bHealedByMedic )
 			{
 				// We were healed by our Medic
-				m_medicHealTimer.Start( 15.0f );
+				m_medicHealTimer.Start( flWaitForMedicTime );
 			}
 			else if ( m_medicHealTimer.IsElapsed() )
 			{
+				me->m_ignoreMedicTimer.Start( 20.0f );
 				return Done( "Medic didn't heal me. Falling back to Civilian or healthkits." );
 			}
+		}
+		else
+		{
+			if ( me->GetHealth() > m_lastHealth )
+			{
+				m_medicHealTimer.Start( flWaitForCivilianTime );
+			}
+			else if ( m_medicHealTimer.IsElapsed() )
+			{
+				me->m_ignoreCivilianTimer.Start( 20.0f );
+				return Done( "Civilian didn't heal me. Falling back to healthkits." );
+			}
+
+			m_lastHealth = me->GetHealth();
 		}
 
 		// Goal position
@@ -477,6 +493,24 @@ ActionResult< CTFBot >	CTFBotGetHealth::Update( CTFBot *me, float interval )
 	if ( myWeapon && myWeapon->IsWeapon( TF_WEAPON_SNIPERRIFLE ) && me->m_Shared.InCond( TF_COND_ZOOMED ) )
 		me->PressAltFireButton();
 
+	const float approachRange = 100.0f;
+	if ( !m_path.IsValid() && me->m_Shared.GetNumHealers() == 0 && me->IsRangeLessThan( m_healthKit, approachRange ) )
+	{
+		if ( !m_approachTimer.HasStarted() )
+		{
+			m_approachTimer.Start( 1.5f );
+		}
+
+		if ( m_approachTimer.IsElapsed() )
+		{
+			me->m_ignoreHealthTimer.Start( flIgnoreHealthTime );
+			return Done( "Can't touch the health kit" );
+		}
+
+		me->GetLocomotionInterface()->Approach( m_healthKit->WorldSpaceCenter() );
+		return Continue();
+	}
+
 	if ( !m_path.IsValid() )
 	{
 		// this can occur if we overshoot the health kit's location
@@ -501,6 +535,7 @@ ActionResult< CTFBot >	CTFBotGetHealth::Update( CTFBot *me, float interval )
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotGetHealth::OnStuck( CTFBot *me )
 {
+	me->m_ignoreHealthTimer.Start( flIgnoreHealthTime );
 	return TryDone( RESULT_CRITICAL, "Stuck trying to reach health kit" );
 }
 
@@ -515,6 +550,7 @@ EventDesiredResult< CTFBot > CTFBotGetHealth::OnMoveToSuccess( CTFBot *me, const
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotGetHealth::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
+	me->m_ignoreHealthTimer.Start( flIgnoreHealthTime );
 	return TryDone( RESULT_CRITICAL, "Failed to reach health kit" );
 }
 

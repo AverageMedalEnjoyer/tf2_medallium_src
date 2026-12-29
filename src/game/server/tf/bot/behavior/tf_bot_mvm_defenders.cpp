@@ -15,6 +15,7 @@
 #include "player_vs_environment/tf_upgrades.h"
 #include "tf_upgrades_shared.h"
 #include "econ_item_system.h"
+#include "entity_currencypack.h"
 
 //---------------------------------------------------------------------------------------------
 // Purpose:
@@ -58,77 +59,51 @@ bool IsNavAreaInsideInvaderSpawnRoom( CNavArea *area )
 		   pTFArea->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED );
 }
 
-// ============================================================================
-// Note: This doesn't seem to work??? Will need to make it its own entire behavior class.
+//---------------------------------------------------------------------------------------------
+// Purpose:
+//---------------------------------------------------------------------------------------------
 static bool TryCollectCurrency( CTFBot *me, PathFollower &path, CountdownTimer &repathTimer )
 {
 	// Only for Scouts
-	if ( me->GetPlayerClass()->GetClassIndex() != TF_CLASS_SCOUT )
+	if ( !me->IsPlayerClass( TF_CLASS_SCOUT ) )
 		return false;
 
-	CBaseEntity *pClosestPack = NULL;
+	CCurrencyPack *pClosestPack = NULL;
 	float flMinDistSqr = FLT_MAX;
-	Vector myPos = me->GetAbsOrigin();
 
-	const char *szCurrencyClasses[] = {
-		"item_currencypack_large",
-		"item_currencypack_medium",
-		"item_currencypack_small"
-	};
-
-	for ( int i = 0; i < ARRAYSIZE( szCurrencyClasses ); ++i )
+	for ( int i = 0; i < ICurrencyPackAutoList::AutoList().Count(); ++i )
 	{
-		CBaseEntity *pEntity = NULL;
-		while ( ( pEntity = gEntList.FindEntityByClassname( pEntity, szCurrencyClasses[i] ) ) != NULL )
-		{
-			if ( IsPointInsideInvaderSpawnRoom( pEntity->GetAbsOrigin() ) )
-				continue;
+		CCurrencyPack *pPack = static_cast< CCurrencyPack * >( ICurrencyPackAutoList::AutoList()[i] );
+		if ( pPack->IsClaimed() || pPack->IsEffectActive( EF_NODRAW ) || IsPointInsideInvaderSpawnRoom( pPack->GetAbsOrigin() ) )
+			continue;
 
-			float flDistSqr = ( pEntity->GetAbsOrigin() - myPos ).LengthSqr();
-			if ( flDistSqr < flMinDistSqr )
-			{
-				flMinDistSqr = flDistSqr;
-				pClosestPack = pEntity;
-			}
+		float flDistSqr = ( pPack->GetAbsOrigin() - me->GetAbsOrigin() ).LengthSqr();
+		if ( flDistSqr < flMinDistSqr )
+		{
+			flMinDistSqr = flDistSqr;
+			pClosestPack = pPack;
 		}
 	}
 
-	if ( pClosestPack == NULL )
+	if ( !pClosestPack )
 		return false;
 
-	const float flCollectRange = 64.0f;
-	float flDist = sqrt( flMinDistSqr );
-
-	if ( flDist < flCollectRange )
+	if ( repathTimer.IsElapsed() )
 	{
-		if ( repathTimer.IsElapsed() || !path.IsValid() )
+		CTFBotPathCost cost( me, DEFAULT_ROUTE );
+		if ( !path.Compute( me, pClosestPack->WorldSpaceCenter(), cost, 0.0f, false ) )
 		{
-			CTFBotPathCost cost( me, FASTEST_ROUTE );
-			path.Compute( me, pClosestPack->WorldSpaceCenter(), cost, 0.0f, true );
-			repathTimer.Start( 0.25f );
+			path.Invalidate();
 		}
-
-		if ( path.IsValid() )
-		{
-			path.Update( me );
-			return true;
-		}
-	}
-
-	if ( repathTimer.IsElapsed() || !path.IsValid() )
-	{
-		CTFBotPathCost cost( me, SAFEST_ROUTE );
-		path.Compute( me, pClosestPack->WorldSpaceCenter(), cost, 0.0f, true );
 		repathTimer.Start( 0.5f );
 	}
 
-	if ( path.IsValid() )
-	{
-		path.Update( me );
-		return true;
-	}
+	if ( !path.IsValid() )
+		return false;
 
-	return false;
+	me->EquipBestWeaponForThreat( me->GetVisionInterface()->GetPrimaryKnownThreat() );
+	path.Update( me );
+	return true;
 }
 
 //---------------------------------------------------------------------------------------------
@@ -196,63 +171,86 @@ static bool SelectUpgradeStationGoal( CBaseEntity *pStation, Vector &outGoal )
 	return true;
 }
 
+struct AffordableUpgrade_t
+{
+	int m_iSlot;
+	int m_iUpgrade;
+};
+
 //---------------------------------------------------------------------------------------------
 // Purpose:
 //---------------------------------------------------------------------------------------------
-// Note: Bots will buy canteens as well the Heavy rage, though they don't currently know how to use them.
-static bool HasAffordableUpgrade( CTFBot *me )
+// Canteens are left out because the bots don't know how to use them.
+static void CollectAffordableUpgrades( CTFBot *me, CUtlVector< AffordableUpgrade_t > *pUpgrades )
 {
-	if ( !me || !TFGameRules() || !g_hUpgradeEntity.Get() )
-		return false;
+	if ( !TFGameRules() || !g_hUpgradeEntity.Get() )
+		return;
 
-	const int nUpgradeCount = g_MannVsMachineUpgrades.m_Upgrades.Count();
-	if ( nUpgradeCount <= 0 )
-		return false;
+	const int nClass = me->GetPlayerClass()->GetClassIndex();
 
-	const int nClass    = me->GetPlayerClass()->GetClassIndex();
-	const int nCurrency = me->GetCurrency();
-
-	for ( int iUpgrade = 0; iUpgrade < nUpgradeCount; ++iUpgrade )
+	for ( int iUpgrade = 0; iUpgrade < g_MannVsMachineUpgrades.m_Upgrades.Count(); ++iUpgrade )
 	{
-		CMannVsMachineUpgrades upgrade = g_MannVsMachineUpgrades.m_Upgrades[ iUpgrade ];
+		CMannVsMachineUpgrades &upgrade = g_MannVsMachineUpgrades.m_Upgrades[ iUpgrade ];
+		if ( upgrade.nUIGroup == UIGROUP_POWERUPBOTTLE )
+			continue;
 
-		CEconItemAttributeDefinition *pAttribDef =
-			ItemSystem()->GetStaticDataForAttributeByName( upgrade.szAttrib );
+		CEconItemAttributeDefinition *pAttribDef = ItemSystem()->GetStaticDataForAttributeByName( upgrade.szAttrib );
 		if ( !pAttribDef )
 			continue;
 
-		CUtlVector< int > slots;
-		if ( upgrade.nUIGroup == UIGROUP_UPGRADE_ATTACHED_TO_PLAYER )
-		{
-			slots.AddToTail( LOADOUT_POSITION_INVALID );
-		}
-		else if ( upgrade.nUIGroup == UIGROUP_POWERUPBOTTLE )
-		{
-			slots.AddToTail( LOADOUT_POSITION_ACTION );
-		}
-		else
-		{
-			for ( int s = LOADOUT_POSITION_PRIMARY; s <= LOADOUT_POSITION_MELEE; ++s )
-				slots.AddToTail( s );
-		}
+		const bool bIsPlayerUpgrade = ( upgrade.nUIGroup == UIGROUP_UPGRADE_ATTACHED_TO_PLAYER );
+		const int iFirstSlot = bIsPlayerUpgrade ? LOADOUT_POSITION_INVALID : LOADOUT_POSITION_PRIMARY;
+		const int iLastSlot = bIsPlayerUpgrade ? LOADOUT_POSITION_INVALID : LOADOUT_POSITION_MELEE;
 
-		for ( int i = 0; i < slots.Count(); ++i )
+		for ( int iSlot = iFirstSlot; iSlot <= iLastSlot; ++iSlot )
 		{
-			const int iSlot = slots[ i ];
-
-			if ( !TFGameRules()->CanUpgradeWithAttrib(
-					me, iSlot, pAttribDef->GetDefinitionIndex(), &upgrade ) )
+			if ( !TFGameRules()->CanUpgradeWithAttrib( me, iSlot, pAttribDef->GetDefinitionIndex(), &upgrade ) )
 				continue;
 
-			const int nCost = TFGameRules()->GetCostForUpgrade(
-				&upgrade, iSlot, nClass, me );
+			const int nCost = TFGameRules()->GetCostForUpgrade( &upgrade, iSlot, nClass, me );
+			if ( nCost <= 0 || me->GetCurrency() < nCost )
+				continue;
 
-			if ( nCost > 0 && nCurrency >= nCost )
-				return true;
+			if ( TFGameRules()->GetUpgradeTier( iUpgrade ) && !TFGameRules()->IsUpgradeTierEnabled( me, iSlot, iUpgrade ) )
+				continue;
+
+			int nCurrentStep = 0;
+			bool bOverCap = false;
+			const int nMaxSteps = GetUpgradeStepData( me, iSlot, iUpgrade, nCurrentStep, bOverCap );
+			if ( bOverCap || nCurrentStep >= nMaxSteps )
+				continue;
+
+			AffordableUpgrade_t affordable = { iSlot, iUpgrade };
+			pUpgrades->AddToTail( affordable );
 		}
 	}
+}
 
-	return false;
+//---------------------------------------------------------------------------------------------
+// Purpose:
+//---------------------------------------------------------------------------------------------
+static bool IsReadyForWave( CTFBot *me )
+{
+	return TFGameRules()->UsePlayerReadyStatusMode() && TFGameRules()->IsPlayerReady( me->entindex() );
+}
+
+//---------------------------------------------------------------------------------------------
+// Purpose:
+//---------------------------------------------------------------------------------------------
+static void ReadyForWave( CTFBot *me )
+{
+	if ( TFGameRules()->UsePlayerReadyStatusMode() && !IsReadyForWave( me ) )
+	{
+		TFGameRules()->PlayerReadyStatus_UpdatePlayerState( me, true );
+	}
+}
+
+//---------------------------------------------------------------------------------------------
+// Purpose:
+//---------------------------------------------------------------------------------------------
+static CBaseEntity *GetTank( void )
+{
+	return gEntList.FindEntityByClassname( NULL, "tank_boss" );
 }
 
 //---------------------------------------------------------------------------------------------
@@ -405,17 +403,10 @@ ActionResult< CTFBot > CTFBotMVMDefender::OnStart( CTFBot *me, Action< CTFBot > 
 
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
 	m_repathTimer.Invalidate();
+	m_lingerTimer.Invalidate();
+	m_upgradeCheckTimer.Invalidate();
+	m_readyTimer.Start( 30.0f );
 	m_bHasGoal = false;
-
-	if ( SelectWanderGoal( me ) )
-	{
-		ComputePathToGoal( me );
-		m_repathTimer.Start( RandomFloat( 1.0f, 2.5f ) );
-	}
-	else
-	{
-		m_repathTimer.Start( 1.0f );
-	}
 
 	return Continue();
 }
@@ -432,51 +423,76 @@ ActionResult< CTFBot > CTFBotMVMDefender::Update( CTFBot *me, float interval )
 		return Done( "Not on DEFENDERS team." );
 
 	// No wave in progress, and we have enough currency to buy an upgrade, so go do that.
-    if ( CTFBotMVMBuyUpgrades::IsPossible( me ) )
-    	return ChangeTo( new CTFBotMVMBuyUpgrades(), "Between waves, buy upgrades" );
+	if ( m_upgradeCheckTimer.IsElapsed() )
+	{
+		m_upgradeCheckTimer.Start( 1.0f );
+
+		if ( CTFBotMVMBuyUpgrades::IsPossible( me ) )
+			return ChangeTo( new CTFBotMVMBuyUpgrades(), "Between waves, buy upgrades" );
+	}
+
+	if ( m_readyTimer.IsElapsed() )
+	{
+		ReadyForWave( me );
+	}
 
 	// Scouts should go look for currency
-    if ( TryCollectCurrency( me, m_path, m_repathTimer ) )
+	if ( TryCollectCurrency( me, m_path, m_repathTimer ) )
+	{
+		m_bHasGoal = false;
 		return Continue();
+	}
 
 	// Bomb threat is active, switch to aggressive bomb defence
 	if ( CTFBotMVMDefendBomb::IsPossible( me ) )
 		return ChangeTo( new CTFBotMVMDefendBomb(), "Bomb threat active - defend the bomb!" );
 
 	// Normal wander behaviour
-	if ( !m_bHasGoal || m_repathTimer.IsElapsed() )
+	if ( !m_bHasGoal )
 	{
-		if ( SelectWanderGoal( me ) )
-			ComputePathToGoal( me );
+		if ( !m_repathTimer.IsElapsed() )
+			return Continue();
 
-		m_repathTimer.Start( m_bHasGoal ? RandomFloat( 5.0f, 9.0f ) : 1.25f );
+		m_repathTimer.Start( 1.0f );
+		m_lingerTimer.Invalidate();
+
+		if ( !SelectWanderGoal( me ) )
+			return Continue();
+
+		ComputePathToGoal( me );
 	}
 
-	if ( m_bHasGoal )
+	const float flStandRange = 250.0f;
+	if ( ( me->GetAbsOrigin() - m_goalPos ).AsVector2D().IsLengthLessThan( flStandRange ) )
 	{
-		const float flStandRange = 250.0f;
-		if ( ( me->GetAbsOrigin() - m_goalPos ).AsVector2D().LengthSqr() < ( flStandRange * flStandRange ) )
-		{
-			// We're ready...
-            if ( TFGameRules() && TFGameRules()->UsePlayerReadyStatusMode() )
-			{
-				if ( !TFGameRules()->IsPlayerReady( me->entindex() ) )
-				{
-					TFGameRules()->PlayerReadyStatus_UpdatePlayerState( me, true );
-				}
-			}
+		// We're ready...
+		ReadyForWave( me );
 
-			return Continue();
+		if ( !m_lingerTimer.HasStarted() )
+		{
+			m_lingerTimer.Start( RandomFloat( 5.0f, 9.0f ) );
+		}
+		else if ( m_lingerTimer.IsElapsed() )
+		{
+			m_bHasGoal = false;
 		}
 
-		if ( m_path.IsValid() )
-		{
-			m_path.Update( me );
-		}
-		else
-		{
-			m_repathTimer.Start( 0.8f );
-		}
+		return Continue();
+	}
+
+	if ( m_repathTimer.IsElapsed() )
+	{
+		ComputePathToGoal( me );
+		m_repathTimer.Start( RandomFloat( 2.0f, 3.0f ) );
+	}
+
+	if ( m_path.IsValid() )
+	{
+		m_path.Update( me );
+	}
+	else
+	{
+		m_bHasGoal = false;
 	}
 
 	return Continue();
@@ -495,7 +511,7 @@ EventDesiredResult< CTFBot > CTFBotMVMDefender::OnContact( CTFBot *me, CBaseEnti
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotMVMDefender::OnStuck( CTFBot *me )
 {
-	m_repathTimer.Invalidate();
+	m_bHasGoal = false;
 	return TryContinue();
 }
 
@@ -512,7 +528,7 @@ EventDesiredResult< CTFBot > CTFBotMVMDefender::OnMoveToSuccess( CTFBot *me, con
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotMVMDefender::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
-	m_repathTimer.Invalidate();
+	m_bHasGoal = false;
 	return TryContinue();
 }
 
@@ -538,6 +554,9 @@ bool CTFBotMVMDefendBomb::IsPossible( CTFBot *me )
 
 	if ( me->GetTeamNumber() != TF_TEAM_PVE_DEFENDERS )
 		return false;
+
+	if ( GetTank() )
+		return true;
 
 	CBaseEntity *pEnt = NULL;
 	while ( ( pEnt = gEntList.FindEntityByClassname( pEnt, "item_teamflag" ) ) != NULL )
@@ -664,17 +683,6 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::OnStart( CTFBot *me, Action< CTFBot 
 	m_standPos   = vec3_origin;
 	m_bHasTarget = false;
 
-	UpdateBombTarget( me );
-
-	if ( !m_bHasTarget )
-		return Done( "No bomb / carrier to defend against" );
-
-	// Initial stand position
-	if ( m_carrier )
-		m_standPos = SelectStandPosAround( m_carrier->WorldSpaceCenter(), 180.0f, 420.0f );
-	else
-		m_standPos = SelectStandPosAround( m_bombPos, 120.0f, 350.0f );
-
 	return Continue();
 }
 
@@ -685,9 +693,11 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::OnStart( CTFBot *me, Action< CTFBot 
 bool CTFBotMVMDefendBomb::ShouldFocusTank( CTFBot *me ) const
 {
 	// Check if our tank currently exists
-	CBaseEntity *pTank = gEntList.FindEntityByClassname( NULL, "tank_boss" );
-	if ( !pTank )
+	if ( !GetTank() )
 		return false;
+
+	if ( !m_bHasTarget )
+		return true;
 
 	// Pyros will ALWAYS focus the tank
 	if ( me->GetPlayerClass()->GetClassIndex() == TF_CLASS_PYRO )
@@ -756,13 +766,13 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::Update( CTFBot *me, float interval )
     	return ChangeTo( new CTFBotMVMBuyUpgrades(), "Between waves, buy upgrades" );
 
 	// Scouts should go look for currency
-    if ( TryCollectCurrency( me, m_path, m_repathTimer ) )
+	if ( TryCollectCurrency( me, m_path, m_repathTimer ) )
 		return Continue();
 
 	UpdateBombTarget( me );
 
 	// Threat gone, return to normal approach-zone defence
-	if ( !m_bHasTarget || !CTFBotMVMDefendBomb::IsPossible( me ) )
+	if ( !CTFBotMVMDefendBomb::IsPossible( me ) || ( !m_bHasTarget && !GetTank() ) )
 		return ChangeTo( new CTFBotMVMDefender(), "Bomb threat gone, resume normal defence" );
 
 	Vector focusPos;
@@ -770,16 +780,7 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::Update( CTFBot *me, float interval )
 
 	if ( bFocusingTank )
 	{
-		CBaseEntity *pTank = gEntList.FindEntityByClassname( NULL, "tank_boss" );
-		if ( pTank )
-		{
-			focusPos = pTank->WorldSpaceCenter();
-		}
-		else
-		{
-			bFocusingTank = false; // Tank is gone, fallback to bomb carrier
-			focusPos = ( m_carrier != NULL ) ? m_carrier->WorldSpaceCenter() : m_bombPos;
-		}
+		focusPos = GetTank()->WorldSpaceCenter();
 	}
 	else
 	{
@@ -818,7 +819,7 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::Update( CTFBot *me, float interval )
 
 	if ( m_path.IsValid() )
 		m_path.Update( me );
-	else
+	else if ( m_repathTimer.GetRemainingTime() > 0.5f )
 		m_repathTimer.Start( 0.5f );
 
 	return Continue();
@@ -860,6 +861,7 @@ QueryResultType CTFBotMVMDefendBomb::ShouldAttack( const INextBot *me, const CKn
 //---------------------------------------------------------------------------------------------
 CTFBotMVMBuyUpgrades::CTFBotMVMBuyUpgrades( void )
 {
+	m_nFailedPurchases = 0;
 }
 
 //---------------------------------------------------------------------------------------------
@@ -867,22 +869,23 @@ CTFBotMVMBuyUpgrades::CTFBotMVMBuyUpgrades( void )
 //---------------------------------------------------------------------------------------------
 bool CTFBotMVMBuyUpgrades::IsPossible( CTFBot *me )
 {
-	if ( !TFGameRules() || !TFObjectiveResource() )
+	if ( !CTFBotMVMDefender::IsPossible( me ) || !TFObjectiveResource() )
 		return false;
 
 	// Only between waves
 	if ( !TFObjectiveResource()->GetMannVsMachineIsBetweenWaves() )
 		return false;
 
+	if ( IsReadyForWave( me ) )
+		return false;
+
 	// Must have at least one upgrade station on the map
 	if ( gEntList.FindEntityByClassname( NULL, "func_upgradestation" ) == NULL )
 		return false;
 
-	// Make sure we can actually afford anythng
-	if ( !HasAffordableUpgrade( me ) )
-		return false;
-
-	return true;
+	CUtlVector< AffordableUpgrade_t > upgrades;
+	CollectAffordableUpgrades( me, &upgrades );
+	return upgrades.Count() > 0;
 }
 
 //---------------------------------------------------------------------------------------------
@@ -892,6 +895,8 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::OnStart( CTFBot *me, Action< CTFBot
 {
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
 	m_repathTimer.Invalidate();
+	m_giveUpTimer.Start( 60.0f );
+	m_nFailedPurchases = 0;
 	return Continue();
 }
 
@@ -906,13 +911,14 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Update( CTFBot *me, float interval 
 	if ( me->GetTeamNumber() != TF_TEAM_PVE_DEFENDERS )
 		return Done( "Not on DEFENDERS team." );
 
-	if ( !IsPossible( me ) )
+	const int nMaxFailedPurchases = 10;
+	if ( m_giveUpTimer.IsElapsed() || m_nFailedPurchases >= nMaxFailedPurchases )
 	{
-		if ( CTFBotMVMDefendBomb::IsPossible( me ) )
-			return ChangeTo( new CTFBotMVMDefendBomb(), "Bomb carrier active" );
-
-		return ChangeTo( new CTFBotMVMDefender(), "Finished upgrading, wave started" );
+		ReadyForWave( me );
 	}
+
+	if ( !IsPossible( me ) )
+		return Finish( me, "Finished upgrading, wave started" );
 
 	// Find nearest upgrade station
 	CBaseEntity *pClosestStation = NULL;
@@ -931,7 +937,7 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Update( CTFBot *me, float interval 
 	}
 
 	if ( !pClosestStation )
-		return ChangeTo( new CTFBotMVMDefender(), "No upgrade station found" );
+		return Finish( me, "No upgrade station found" );
 
 	// Already inside the station volume?
 	bool bIsInsideStation = IsPointInsideEntityBounds( myPos, pClosestStation )
@@ -944,7 +950,7 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Update( CTFBot *me, float interval 
 		{
 			Vector goal;
 			if ( !SelectUpgradeStationGoal( pClosestStation, goal ) )
-				return ChangeTo( new CTFBotMVMDefender(), "Could not find goal to upgrade station" );
+				return Finish( me, "Could not find goal to upgrade station" );
 
 			CTFBotPathCost cost( me, FASTEST_ROUTE );
 			m_path.Compute( me, goal, cost, 0.0f, true );
@@ -961,50 +967,35 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Update( CTFBot *me, float interval 
 	}
 
 	// We are inside the upgrade station, so we can start buying upgrades.
-	me->m_Shared.SetInUpgradeZone( true );
+	CUtlVector< AffordableUpgrade_t > upgrades;
+	CollectAffordableUpgrades( me, &upgrades );
+	if ( upgrades.Count() == 0 )
+		return Continue();
 
-	if ( g_MannVsMachineUpgrades.m_Upgrades.Count() > 0 && g_hUpgradeEntity.Get() )
+	const AffordableUpgrade_t &choice = upgrades[ RandomInt( 0, upgrades.Count() - 1 ) ];
+
+	me->BeginPurchasableUpgrades();
+	if ( !g_hUpgradeEntity->PlayerPurchasingUpgrade( me, choice.m_iSlot, choice.m_iUpgrade, false, false, false ) )
 	{
-		me->BeginPurchasableUpgrades();
-
-		bool bSuccess = false;
-		for ( int attempt = 0; attempt < 8; ++attempt )
-		{
-			int nRandomUpgradeIndex = RandomInt( 0, g_MannVsMachineUpgrades.m_Upgrades.Count() - 1 );
-			const CMannVsMachineUpgrades &upgradeDef = g_MannVsMachineUpgrades.m_Upgrades[nRandomUpgradeIndex];
-
-			int iTargetSlot;
-			if ( upgradeDef.nUIGroup == UIGROUP_UPGRADE_ATTACHED_TO_PLAYER )
-			{
-				iTargetSlot = LOADOUT_POSITION_INVALID;
-			}
-			else if ( upgradeDef.nUIGroup == UIGROUP_POWERUPBOTTLE )
-			{
-				iTargetSlot = LOADOUT_POSITION_ACTION;
-			}
-			else
-			{
-				iTargetSlot = RandomInt( LOADOUT_POSITION_PRIMARY, LOADOUT_POSITION_MELEE );
-			}
-
-			bSuccess = g_hUpgradeEntity->PlayerPurchasingUpgrade(
-				me, iTargetSlot, nRandomUpgradeIndex, false, false, false );
-
-			if ( bSuccess )
-				break;
-		}
-
-		me->EndPurchasableUpgrades();
-
-		if ( bSuccess )
-		{
-			m_repathTimer.Start( 2.0f );
-			return Continue();
-		}
+		++m_nFailedPurchases;
 	}
+	me->EndPurchasableUpgrades();
 
-	m_repathTimer.Start( 1.0f );
 	return Continue();
+}
+
+//---------------------------------------------------------------------------------------------
+// Purpose:
+//---------------------------------------------------------------------------------------------
+ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Finish( CTFBot *me, const char *reason )
+{
+	if ( me->IsPlayerClass( TF_CLASS_MEDIC ) || me->IsPlayerClass( TF_CLASS_ENGINEER ) )
+		return Done( reason );
+
+	if ( CTFBotMVMDefendBomb::IsPossible( me ) )
+		return ChangeTo( new CTFBotMVMDefendBomb(), reason );
+
+	return ChangeTo( new CTFBotMVMDefender(), reason );
 }
 
 //---------------------------------------------------------------------------------------------

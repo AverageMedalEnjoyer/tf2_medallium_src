@@ -8,12 +8,7 @@
 
 #include "Path/NextBotPathFollow.h"
 
-CTriggerAreaCapture *GetCaptureTriggerForPoint( CTeamControlPoint *point );
-bool                 GetControlPointCaptureExtent( CTeamControlPoint *point, Extent &outExtent );
-int                  CountTeammatesOnPoint( CTFBot *me, CTeamControlPoint *point );
-int                  CountLivingTeammates( CTFBot *me );
-Vector               SelectRandomPointInCaptureZone( CTeamControlPoint *point );
-CTeamControlPoint   *FindThreatenedFriendlyPoint( CTFBot *me );
+Vector SelectSpotOnControlPoint( CTeamControlPoint *point );
 
 class CTFBotCapturePoint : public Action< CTFBot >
 {
@@ -38,6 +33,10 @@ public:
 private:
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
+
+	CTFNavArea *m_guardArea;
+	CountdownTimer m_guardTimer;
+	CTFNavArea *SelectAreaToGuardFrom( CTFBot *me, CTeamControlPoint *point ) const;
 };
 
 #endif // TF_BOT_CAPTURE_POINT_H

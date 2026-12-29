@@ -26,18 +26,6 @@ ActionResult< CTFBot >	CTFBotDefendPointBlockCapture::OnStart( CTFBot *me, Actio
 {
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
 
-	m_point = me->GetMyControlPoint();
-	if ( m_point == NULL )
-	{
-		return Done( "Point is NULL" );
-	}
-
-	m_defenseArea = static_cast< CTFNavArea * >( TheTFNavMesh()->GetNearestNavArea( m_point->GetAbsOrigin() ) );
-	if ( m_defenseArea == NULL )
-	{
-		return Done( "Can't find nav area on point" );
-	}
-
 	return Continue();
 }
 
@@ -45,15 +33,15 @@ ActionResult< CTFBot >	CTFBotDefendPointBlockCapture::OnStart( CTFBot *me, Actio
 //---------------------------------------------------------------------------------------------
 bool CTFBotDefendPointBlockCapture::IsPointSafe( CTFBot *me )
 {
-	// if a point was just captured, defend this point for awhile
-	if ( me->WasPointJustLost() )
-	{
-		return false;
-	}
-
-	if ( m_point == NULL )
+	if ( m_point == NULL || m_point->GetOwner() != me->GetTeamNumber() )
 	{
 		return true;
+	}
+
+	// if a point was just captured, defend this point for awhile
+	if ( me->WasPointJustLost() || me->IsEnemyCapturingPoint( m_point ) )
+	{
+		return false;
 	}
 
 	if ( m_point->GetTeamCapPercentage( me->GetTeamNumber() ) < tf_bot_defend_owned_point_percent.GetFloat() )
@@ -99,62 +87,20 @@ ActionResult< CTFBot >	CTFBotDefendPointBlockCapture::Update( CTFBot *me, float 
 	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
 	me->EquipBestWeaponForThreat( threat );
 
-	Extent pointExtent;
-	if ( !GetControlPointCaptureExtent( m_point, pointExtent ) )
-	{
-		pointExtent.Init( m_point );		// fallback
-	}
-
-	bool isStandingOnThePoint = pointExtent.Contains( me->GetAbsOrigin() );
-
-	const CUtlVector< CTFNavArea * > *controlPointAreas = TheTFNavMesh()->GetControlPointAreas( m_point->GetPointIndex() );
-	if ( controlPointAreas )
-	{
-		for ( int i = 0; i < controlPointAreas->Count(); ++i )
-		{
-			if ( me->GetLastKnownArea() &&
-				 me->GetLastKnownArea()->GetID() == controlPointAreas->Element( i )->GetID() )
-			{
-				isStandingOnThePoint = true;
-			}
-		}
-	}
-
-	if ( isStandingOnThePoint && CTFBotPrepareStickybombTrap::IsPossible( me ) )
+	CTriggerAreaCapture *trigger = me->GetControlPointStandingOn();
+	if ( trigger && trigger->GetControlPoint() == m_point && CTFBotPrepareStickybombTrap::IsPossible( me ) )
 	{
 		return SuspendFor( new CTFBotPrepareStickybombTrap, "Placing stickies for defense" );
 	}
 
-	if ( controlPointAreas && controlPointAreas->Count() > 0 )
+	if ( m_repathTimer.IsElapsed() )
 	{
-		// move to a random spot on this control point
-		if ( m_repathTimer.IsElapsed() )
-		{
-			m_repathTimer.Start( RandomFloat( 1.5f, 3.0f ) );
-
-			CTFNavArea *goalArea = controlPointAreas->Element( RandomInt( 0, controlPointAreas->Count() - 1 ) );
-			if ( goalArea )
-			{
-				CTFBotPathCost cost( me, DEFAULT_ROUTE );
-				m_path.Compute( me, goalArea->GetRandomPoint(), cost );
-			}
-		}
-		m_path.Update( me );
+		CTFBotPathCost cost( me, DEFAULT_ROUTE );
+		m_path.Compute( me, SelectSpotOnControlPoint( m_point ), cost );
+		m_repathTimer.Start( RandomFloat( 1.5f, 3.0f ) );
 	}
-	else if ( !isStandingOnThePoint )
-	{
-		// get on the point!
-		if ( m_repathTimer.IsElapsed() )
-		{
-			m_repathTimer.Start( RandomFloat( 0.5f, 1.0f ) );
 
-			// Aim for the centre of the *current* extent, not a stale origin
-			Vector center = ( pointExtent.lo + pointExtent.hi ) * 0.5f;
-			CTFBotPathCost cost( me, DEFAULT_ROUTE );
-			m_path.Compute( me, center, cost );
-		}
-		m_path.Update( me );
-	}
+	m_path.Update( me );
 
 	return Continue();
 }
@@ -164,6 +110,7 @@ ActionResult< CTFBot >	CTFBotDefendPointBlockCapture::Update( CTFBot *me, float 
 ActionResult< CTFBot > CTFBotDefendPointBlockCapture::OnResume( CTFBot *me, Action< CTFBot > *interruptingAction )
 {
 	m_path.Invalidate();
+	m_repathTimer.Invalidate();
 
 	return Continue();
 }
@@ -172,7 +119,7 @@ ActionResult< CTFBot > CTFBotDefendPointBlockCapture::OnResume( CTFBot *me, Acti
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotDefendPointBlockCapture::OnStuck( CTFBot *me )
 {
-	m_path.Invalidate();
+	m_repathTimer.Invalidate();
 	me->GetLocomotionInterface()->ClearStuckStatus();
 
 	return TryContinue();
@@ -189,7 +136,7 @@ EventDesiredResult< CTFBot > CTFBotDefendPointBlockCapture::OnMoveToSuccess( CTF
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotDefendPointBlockCapture::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
-	m_path.Invalidate();
+	m_repathTimer.Invalidate();
 	return TryContinue();
 }
 

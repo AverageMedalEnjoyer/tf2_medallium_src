@@ -44,14 +44,17 @@ public:
 
 	virtual void OnFail( INextBot *bot, FailureReason reason )// invoked when process failed
 	{
-		// retry aim immediately
-		m_pLaunchWaitTimer->Invalidate();
+		if ( m_pLaunchWaitTimer )
+		{
+			// retry aim immediately
+			m_pLaunchWaitTimer->Invalidate();
+		}
 	}
 
 	void ClearData()
 	{
 		// Be sure to clear all members here, as we can potentially get an OnSuccess() call
-		//  after the ~CTFBotPrepareStickybombTrap.
+		//  after the CTFBotPrepareStickybombTrap has ended.
 		m_bombTargetArea = NULL;
 		m_pLaunchWaitTimer = NULL;
 	}
@@ -61,12 +64,29 @@ public:
 };
 
 
-static PlaceStickyBombReply bombReply;
+static PlaceStickyBombReply s_bombReply[ MAX_PLAYERS + 1 ];
+
+
+//---------------------------------------------------------------------------------------------
+static bool IsTooDangerousForTrap( CTFBot *me )
+{
+	if ( TFGameRules()->InSetup() )
+		return false;
+
+	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
+	if ( !threat )
+		return false;
+
+	const float visibleGiveUpRange = 1500.0f;
+	const float hiddenGiveUpRange = 500.0f;
+	return me->IsRangeLessThan( threat->GetLastKnownPosition(), threat->IsVisibleRecently() ? visibleGiveUpRange : hiddenGiveUpRange );
+}
 
 
 //---------------------------------------------------------------------------------------------
 CTFBotPrepareStickybombTrap::CTFBotPrepareStickybombTrap( void )
 {
+	m_isFullReloadNeeded = false;
 	m_myArea = NULL;
 }
 
@@ -74,7 +94,6 @@ CTFBotPrepareStickybombTrap::CTFBotPrepareStickybombTrap( void )
 //---------------------------------------------------------------------------------------------
 CTFBotPrepareStickybombTrap::~CTFBotPrepareStickybombTrap( )
 {
-	bombReply.ClearData();
 }
 
 
@@ -94,15 +113,23 @@ bool CTFBotPrepareStickybombTrap::IsPossible( CTFBot *me )
 	}
 
 	CTFPipebombLauncher *stickyLauncher = dynamic_cast< CTFPipebombLauncher * >( me->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-	if ( stickyLauncher && !me->IsWeaponRestricted( stickyLauncher ) )
+	if ( !stickyLauncher || me->IsWeaponRestricted( stickyLauncher ) )
 	{
-		if ( stickyLauncher->GetPipeBombCount() >= MAX_STICKYBOMB_COUNT || me->GetAmmoCount( TF_AMMO_SECONDARY ) <= 0 )
-		{
-			return false;
-		}
+		return false;
 	}
 
-	return true;
+	if ( stickyLauncher->GetPipeBombCount() >= MAX_STICKYBOMB_COUNT || me->GetAmmoCount( TF_AMMO_SECONDARY ) <= 0 )
+	{
+		return false;
+	}
+
+	if ( IsTooDangerousForTrap( me ) )
+	{
+		return false;
+	}
+
+	CTFNavArea *myArea = me->GetLastKnownArea();
+	return myArea && myArea->GetEnemyInvasionAreaVector( me->GetTeamNumber() ).Count() > 0;
 }
 
 
@@ -169,6 +196,7 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::OnStart( CTFBot *me, Action<
 	}
 
 	InitBombTargetAreas( me );
+	m_giveUpTimer.Start( 20.0f );
 
 	// own our view updating so we can aim
 	me->StopLookingAroundForEnemies();
@@ -180,17 +208,14 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::OnStart( CTFBot *me, Action<
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::Update( CTFBot *me, float interval )
 {
-	if ( !TFGameRules()->InSetup() )
+	if ( IsTooDangerousForTrap( me ) )
 	{
-		const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
-		if ( threat )
-		{
-			const float giveUpRange = 500.0f;
-			if ( me->IsDistanceBetweenLessThan( threat->GetLastKnownPosition(), giveUpRange ) )
-			{
-				return Done( "Enemy nearby - giving up" );
-			}
-		}
+		return Done( "Enemy nearby - giving up" );
+	}
+
+	if ( m_giveUpTimer.IsElapsed() )
+	{
+		return Done( "Taking too long - giving up" );
 	}
 
 	if ( me->GetLastKnownArea() && me->GetLastKnownArea() != m_myArea )
@@ -254,6 +279,7 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::Update( CTFBot *me, float in
 			if ( m_bombTargetAreaVector[i].m_count < desiredCount )
 			{
 				// place a sticky on this area
+				PlaceStickyBombReply &bombReply = s_bombReply[ me->entindex() ];
 				bombReply.m_bombTargetArea = &m_bombTargetAreaVector[i];
 
 				// this timer causes us to wait until the aim finishes and launched before we start another aim
@@ -283,6 +309,7 @@ void CTFBotPrepareStickybombTrap::OnEnd( CTFBot *me, Action< CTFBot > *nextActio
 {
 	// clean up any in-flight AimHeadTowards() replies
 	me->GetBodyInterface()->ClearPendingAimReply();
+	s_bombReply[ me->entindex() ].ClearData();
 
 	me->StartLookingAroundForEnemies();
 }

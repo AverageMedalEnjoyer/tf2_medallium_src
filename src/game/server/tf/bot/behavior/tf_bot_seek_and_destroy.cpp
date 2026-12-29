@@ -27,6 +27,10 @@ CTFBotSeekAndDestroy::CTFBotSeekAndDestroy( float duration )
 	{
 		m_giveUpTimer.Start( duration );
 	}
+
+	m_isOnlyBehavior = false;
+	m_isPointLocked = false;
+	m_goalArea = NULL;
 }
 
 
@@ -34,6 +38,9 @@ CTFBotSeekAndDestroy::CTFBotSeekAndDestroy( float duration )
 ActionResult< CTFBot >	CTFBotSeekAndDestroy::OnStart( CTFBot *me, Action< CTFBot > *priorAction )
 {
 	m_path.SetMinLookAheadDistance( me->GetDesiredPathLookAheadRange() );
+
+	// an Action that was started as its parent's initial child has itself as its prior Action
+	m_isOnlyBehavior = ( priorAction == this );
 
 	RecomputeSeekPath( me );
 
@@ -70,6 +77,11 @@ ActionResult< CTFBot >	CTFBotSeekAndDestroy::Update( CTFBot *me, float interval 
 	{
 		if ( me->IsCapturingPoint() )
 		{
+			if ( m_isOnlyBehavior )
+			{
+				return Continue();
+			}
+
 			return Done( "Keep capturing point I happened to stumble upon" );
 		}
 
@@ -83,7 +95,7 @@ ActionResult< CTFBot >	CTFBotSeekAndDestroy::Update( CTFBot *me, float interval 
 			}
 		}
 		
-		if ( !TFGameRules()->RoundHasBeenWon() && me->GetTimeLeftToCapture() < tf_bot_offense_must_push_time.GetFloat() )
+		if ( !m_isOnlyBehavior && IsTimeToPush( me ) )
 		{
 			return Done( "Time to push for the objective" );
 		}
@@ -99,7 +111,7 @@ ActionResult< CTFBot >	CTFBotSeekAndDestroy::Update( CTFBot *me, float interval 
 		}
 
 		const float engageRange = 1000.0f;
-		if ( me->IsRangeLessThan( threat->GetLastKnownPosition(), engageRange ) )
+		if ( m_engageTimer.IsElapsed() && me->IsRangeLessThan( threat->GetLastKnownPosition(), engageRange ) && me->IsAdvantageousEngagement( threat ) )
 		{
 			return SuspendFor( new CTFBotAttack, "Going after an enemy" );
 		}
@@ -122,6 +134,8 @@ ActionResult< CTFBot >	CTFBotSeekAndDestroy::Update( CTFBot *me, float interval 
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot > CTFBotSeekAndDestroy::OnResume( CTFBot *me, Action< CTFBot > *interruptingAction )
 {
+	m_engageTimer.Start( 1.0f );
+
 	RecomputeSeekPath( me );
 
 	return Continue();
@@ -208,7 +222,31 @@ CTFNavArea *CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
 		return goalVector[ RandomInt( 0, goalVector.Count()-1 ) ];
 	}
 
+	const int maxTries = 20;
+	for( int i=0; i<maxTries && TheNavAreas.Count() > 0; ++i )
+	{
+		CTFNavArea *area = (CTFNavArea *)TheNavAreas[ RandomInt( 0, TheNavAreas.Count()-1 ) ];
+		if ( area->GetIncursionDistance( me->GetTeamNumber() ) >= 0.0f )
+		{
+			return area;
+		}
+	}
+
 	return NULL;
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool CTFBotSeekAndDestroy::IsTimeToPush( CTFBot *me ) const
+{
+	if ( TFGameRules()->RoundHasBeenWon() || me->GetTimeLeftToCapture() >= tf_bot_offense_must_push_time.GetFloat() )
+		return false;
+
+	if ( TFGameRules()->GetGameType() != TF_GAMETYPE_CP )
+		return true;
+
+	CTeamControlPoint *point = me->GetMyControlPoint();
+	return point && !point->IsLocked();
 }
 
 
@@ -231,6 +269,9 @@ void CTFBotSeekAndDestroy::RecomputeSeekPath( CTFBot *me )
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotSeekAndDestroy::OnTerritoryContested( CTFBot *me, int territoryID )
 {
+	if ( m_isOnlyBehavior )
+		return TryContinue();
+
 	return TryDone( RESULT_IMPORTANT, "Defending the point" );
 }
 
@@ -238,6 +279,9 @@ EventDesiredResult< CTFBot > CTFBotSeekAndDestroy::OnTerritoryContested( CTFBot 
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotSeekAndDestroy::OnTerritoryCaptured( CTFBot *me, int territoryID )
 {
+	if ( m_isOnlyBehavior )
+		return TryContinue();
+
 	return TryDone( RESULT_IMPORTANT, "Giving up due to point capture" );
 }
 
@@ -245,6 +289,9 @@ EventDesiredResult< CTFBot > CTFBotSeekAndDestroy::OnTerritoryCaptured( CTFBot *
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotSeekAndDestroy::OnTerritoryLost( CTFBot *me, int territoryID )
 {
+	if ( m_isOnlyBehavior )
+		return TryContinue();
+
 	return TryDone( RESULT_IMPORTANT, "Giving up due to point lost" );
 }
 

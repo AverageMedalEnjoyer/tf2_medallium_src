@@ -32,8 +32,6 @@ private:
 	CountdownTimer m_acknowledgeRetryTimer;
 	CountdownTimer m_attentionTimer;
 
-	CountdownTimer m_stickyBombCheckTimer;
-	void MonitorArmedStickyBombs( CTFBot *me );
 
 	bool ShouldOpportunisticallyTeleport( CTFBot *me ) const;
 	CObjectTeleporter *FindNearbyTeleporter( CTFBot *me );

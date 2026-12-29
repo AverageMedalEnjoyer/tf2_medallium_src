@@ -11,12 +11,12 @@
 #endif
 
 //--------------------------------------------------------------------------------------------------------------
-inline bool CTFBotHasBeenDamaged( CTFBot *me, float flRecentSeconds = 3.0f )
+inline bool HasBeenDamagedRecently( CTFPlayer *player, float flRecentSeconds = 3.0f )
 {
-	if ( !me || !me->IsAlive() )
+	if ( !player || !player->IsAlive() )
 		return false;
 
-	float flTimeSinceInjury = me->GetTimeSinceLastInjury();
+	float flTimeSinceInjury = player->GetTimeSinceLastInjury();
 	if ( flTimeSinceInjury >= 0.0f && flTimeSinceInjury < flRecentSeconds )
 		return true;
 

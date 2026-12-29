@@ -41,6 +41,8 @@ ActionResult< CTFBot >	CTFBotMedicHeal::OnStart( CTFBot *me, Action< CTFBot > *p
 	m_attemptHealTimer.Invalidate();
 	m_beamFailTimer.Invalidate();
 	m_bCommittedToPatient = false;
+	m_abandonedPatient = NULL;
+	m_abandonedPatientTimer.Invalidate();
 
 	return Continue();
 }
@@ -57,7 +59,7 @@ public:
 	CSelectPrimaryPatient( CTFBot *me, CTFPlayer *currentPatient )
 	{
 		m_me = me;
-		m_medigun = dynamic_cast< CWeaponMedigun * >( me->m_Shared.GetActiveTFWeapon() );
+		m_medigun = dynamic_cast< CWeaponMedigun * >( me->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
 
 		m_selected = currentPatient;
 	}
@@ -280,7 +282,7 @@ public:
 //---------------------------------------------------------------------------------------------
 CTFPlayer *CTFBotMedicHeal::SelectPatient( CTFBot *me, CTFPlayer *current )
 {
-	CWeaponMedigun *medigun = dynamic_cast< CWeaponMedigun * >( me->m_Shared.GetActiveTFWeapon() );
+	CWeaponMedigun *medigun = dynamic_cast< CWeaponMedigun * >( me->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
 
 	if ( medigun )
 	{
@@ -357,9 +359,10 @@ bool CTFBotMedicHeal::IsStable( CTFPlayer *patient ) const
 class CFindMostInjuredNeighbor : public IVision::IForEachKnownEntity
 {
 public:
-	CFindMostInjuredNeighbor( CTFBot *me, float maxRange, bool isInCombat )
+	CFindMostInjuredNeighbor( CTFBot *me, float maxRange, bool isInCombat, CTFPlayer *ignore )
 	{
 		m_me = me;
+		m_ignore = ignore;
 		m_mostInjured = NULL;
 		m_injuredHealthRatio = 1.0f;
 		m_isOnFire = false;
@@ -378,7 +381,7 @@ public:
 			return true;
 
 		// Never consider ourselves
-		if ( m_me->IsSelf( player ) )
+		if ( m_me->IsSelf( player ) || player == m_ignore )
 			return true;
 
 		// Must be alive teammate
@@ -490,6 +493,7 @@ public:
 	}
 
 	CTFBot *m_me;
+	CTFPlayer *m_ignore;
 	CTFPlayer *m_mostInjured;
 	float m_injuredHealthRatio;
 	bool m_isOnFire;
@@ -679,7 +683,8 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 		}
 	}
 
-	CWeaponMedigun *medigun = dynamic_cast< CWeaponMedigun * >( me->m_Shared.GetActiveTFWeapon() );
+	CWeaponMedigun *medigun = dynamic_cast< CWeaponMedigun * >( me->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
+	const bool isMedigunOut = medigun && me->m_Shared.GetActiveTFWeapon() == medigun;
 	const CKnownEntity *knownThreat = me->GetVisionInterface()->GetPrimaryKnownThreat();
 	bool isHealTargetBlocked = true;
 	bool isActivelyHealing = false;
@@ -744,11 +749,11 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 				{
 					m_beamFailTimer.Invalidate();
 				}
-				else
+				else if ( isMedigunOut && me->IsRangeLessThan( m_opportunisticPatient, 0.75f * medigun->GetTargetRange() ) && me->IsLineOfFireClear( m_opportunisticPatient->EyePosition() ) )
 				{
 					if ( !m_beamFailTimer.HasStarted() )
 						m_beamFailTimer.Start();
-					if ( m_beamFailTimer.GetElapsedTime() > 1.0f )
+					if ( m_beamFailTimer.GetElapsedTime() > 2.0f )
 						bGiveUp = true;
 				}
 
@@ -769,6 +774,8 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 
 				if ( bGiveUp )
 				{
+					m_abandonedPatient = m_opportunisticPatient;
+					m_abandonedPatientTimer.Start( 5.0f );
 					m_opportunisticPatient = NULL;
 					m_opportunisticStickTimer.Invalidate();
 					m_attemptHealTimer.Invalidate();
@@ -801,7 +808,8 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 			{
 				bool isInCombat = actualHealTarget ? actualHealTarget->GetTimeSinceWeaponFired() < 1.0f : false;
 
-				CFindMostInjuredNeighbor neighbor( me, tf_bot_medic_opportunistic_range.GetFloat(), isInCombat );
+				CTFPlayer *abandoned = m_abandonedPatientTimer.IsElapsed() ? NULL : m_abandonedPatient.Get();
+				CFindMostInjuredNeighbor neighbor( me, tf_bot_medic_opportunistic_range.GetFloat(), isInCombat, abandoned );
 				me->GetVisionInterface()->ForEachKnownEntity( neighbor );
 
 				if ( neighbor.m_mostInjured )
@@ -818,7 +826,10 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 				}
 			}
 		}
+	}
 
+	if ( isMedigunOut )
+	{
 		// juice 'em
 		me->GetBodyInterface()->AimHeadTowards( actualHealTarget, IBody::CRITICAL, 1.0f, NULL, "Aiming at my patient" );
 
@@ -911,7 +922,11 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 					else
 					{
 						// Favor power classes when ubering
-						m_patient = SelectPatient( me, NULL );
+						CTFPlayer *uberPatient = SelectPatient( me, NULL );
+						if ( uberPatient )
+						{
+							m_patient = uberPatient;
+						}
 					}
 
 					m_bUberLocked = true;
@@ -972,6 +987,15 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 						  && !isActivelyHealing
 						  && !isUsingProjectileShield
 						  && ( isThreatened || ( outOfHealRange && isPatientObscured ) );
+
+	if ( !me->m_weaponCommitTimer.IsElapsed() )
+	{
+		bWantCombatWeapon = !isMedigunOut;
+	}
+	else if ( bWantCombatWeapon == isMedigunOut )
+	{
+		me->m_weaponCommitTimer.Start( 1.0f );
+	}
 
 	if ( bWantCombatWeapon )
 	{
@@ -1035,7 +1059,7 @@ ActionResult< CTFBot >	CTFBotMedicHeal::Update( CTFBot *me, float interval )
 		 me->GetTeamNumber() == TF_TEAM_PVE_DEFENDERS )
 	{
 		CWeaponMedigun *pMedigun = dynamic_cast< CWeaponMedigun * >( me->m_Shared.GetActiveTFWeapon() );
-		if ( pMedigun && pMedigun->GetChargeLevel() >= 1.0f && m_patient != NULL )
+		if ( pMedigun && pMedigun->GetChargeLevel() >= 1.0f && m_patient != NULL && !CTFBotMVMBuyUpgrades::IsPossible( me ) )
 		{
 			// Ready up...
 			if ( TFGameRules()->UsePlayerReadyStatusMode() &&

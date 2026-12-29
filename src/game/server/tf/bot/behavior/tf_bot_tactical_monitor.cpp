@@ -55,66 +55,6 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::OnStart( CTFBot *me, Action< CTFBo
 
 
 //-----------------------------------------------------------------------------------------
-void CTFBotTacticalMonitor::MonitorArmedStickyBombs( CTFBot *me )
-{
-	if ( m_stickyBombCheckTimer.IsElapsed() )
-	{
-		m_stickyBombCheckTimer.Start( RandomFloat( 0.3f, 1.0f ) );
-
-		// are there any enemies on/near my sticky bombs?
-		CTFPipebombLauncher *gun = dynamic_cast< CTFPipebombLauncher * >( me->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-		if ( gun )
-		{
-			const CUtlVector< CHandle< CTFGrenadePipebombProjectile > > &pipeBombVector = gun->GetPipeBombVector();
-
-			if ( pipeBombVector.Count() > 0 )
-			{
-				CUtlVector< CKnownEntity > knownVector;
-				me->GetVisionInterface()->CollectKnownEntities( &knownVector );
-
-				for( int p=0; p<pipeBombVector.Count(); ++p )
-				{
-					CTFGrenadePipebombProjectile *sticky = pipeBombVector[p];
-					if ( !sticky )
-					{
-						continue;
-					}
-
-					for( int k=0; k<knownVector.Count(); ++k )
-					{
-						if ( knownVector[k].IsObsolete() )
-						{
-							continue;
-						}
-
-						if ( knownVector[k].GetEntity()->IsBaseObject() )
-						{
-							// we want to put several stickies on a sentry and det at once
-							continue;
-						}
-
-						if ( sticky->GetTeamNumber() != GetEnemyTeam( knownVector[k].GetEntity()->GetTeamNumber() ) )
-						{
-							// "known" is either a spectator, or on our team
-							continue;
-						}
-
-						const float closeRange = 150.0f;
-						if ( ( knownVector[k].GetLastKnownPosition() - sticky->GetAbsOrigin() ).IsLengthLessThan( closeRange ) )
-						{
-							// they are close - blow it!
-							me->PressAltFireButton();
-							return;
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-
-//-----------------------------------------------------------------------------------------
 void CTFBotTacticalMonitor::AvoidBumpingEnemies( CTFBot *me )
 {
 	if ( me->GetDifficulty() < CTFBot::HARD )
@@ -211,62 +151,44 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::Update( CTFBot *me, float interval
 		return SuspendFor( result, "Opportunistically using buff item" );
 	}
 
-    if ( TFGameRules()->InSetup() )
-    {
-	    // wait until the gates open
-    	bool bBotInRespawnRoom = false;
-	    bool bThreatInRespawnRoom = false;
+	if ( me->IsWaitingForSetup() )
+	{
+		// if a human is staring at us, face them and taunt
+		if ( m_acknowledgeRetryTimer.IsElapsed() )
+		{
+			CTFPlayer *watcher = me->GetClosestHumanLookingAtMe();
+			if ( watcher )
+			{
+				if ( !m_attentionTimer.HasStarted() )
+					m_attentionTimer.Start( 0.5f );
 
-    	// Check if the bot itself is in a respawn room
-	    CTFNavArea *myArea = me->GetLastKnownArea();
-	    if ( myArea )
-	    {
-		    int spawnRoomFlag = ( me->GetTeamNumber() == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
-		    if ( myArea->HasAttributeTF( spawnRoomFlag ) )
-		    {
-			    bBotInRespawnRoom = true;
-		    }
-    	}
+				if ( m_attentionTimer.HasStarted() && m_attentionTimer.IsElapsed() )
+				{
+					// a human has been staring at us - acknowledge them
+					if ( !m_acknowledgeAttentionTimer.HasStarted() )
+					{
+						// look toward them
+						me->GetBodyInterface()->AimHeadTowards( watcher, IBody::IMPORTANT, 3.0f, NULL, "Acknowledging friendly human attention" );
+						m_acknowledgeAttentionTimer.Start( RandomFloat( 0.0f, 2.0f ) );
+					}
+					else if ( m_acknowledgeAttentionTimer.IsElapsed() )
+					{
+						m_acknowledgeAttentionTimer.Invalidate();
 
-	    if ( bBotInRespawnRoom )
-	    {
-		    // if a human is staring at us, face them and taunt
-	    	if ( m_acknowledgeRetryTimer.IsElapsed() )
-	    	{
-		    	CTFPlayer *watcher = me->GetClosestHumanLookingAtMe();
-			    if ( watcher )
-		    	{
-				    if ( !m_attentionTimer.HasStarted() )
-				    	m_attentionTimer.Start( 0.5f );
+						// don't ack again for awhile
+						m_acknowledgeRetryTimer.Start( RandomFloat( 10.0f, 20.0f ) );
 
-				    if ( m_attentionTimer.HasStarted() && m_attentionTimer.IsElapsed() )
-			    	{
-					    // a human has been staring at us - acknowledge them
-					    if ( !m_acknowledgeAttentionTimer.HasStarted() )
-					    {
-					    	// look toward them
-					    	me->GetBodyInterface()->AimHeadTowards( watcher, IBody::IMPORTANT, 3.0f, NULL, "Acknowledging friendly human attention" );
-					    	m_acknowledgeAttentionTimer.Start( RandomFloat( 0.0f, 2.0f ) );
-				    	}
-					    else if ( m_acknowledgeAttentionTimer.IsElapsed() )
-					    {
-					    	m_acknowledgeAttentionTimer.Invalidate();
-
-					    	// don't ack again for awhile
-						    m_acknowledgeRetryTimer.Start( RandomFloat( 10.0f, 20.0f ) );
-
-						    return SuspendFor( new CTFBotTaunt, "Acknowledging friendly human attention" );
-					    }
-				    }
-			    }
-			    else
-			    {
-			    	// no-one is looking at me
-			    	m_attentionTimer.Invalidate();
-			    }
-		    }
-	    }
-    }
+						return SuspendFor( new CTFBotTaunt, "Acknowledging friendly human attention" );
+					}
+				}
+			}
+			else
+			{
+				// no-one is looking at me
+				m_attentionTimer.Invalidate();
+			}
+		}
+	}
 
 	// check if we need to get to cover
 	QueryResultType shouldRetreat = me->GetIntentionInterface()->ShouldRetreat( me );
@@ -291,7 +213,8 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::Update( CTFBot *me, float interval
 				CTFWeaponBase *myPrimary = (CTFWeaponBase *)me->Weapon_GetSlot( TF_WPN_TYPE_PRIMARY );
 				if ( myPrimary && me->GetAmmoCount( TF_AMMO_PRIMARY ) > 0 && me->IsBarrageAndReloadWeapon( myPrimary ) )
 				{
-					if ( myPrimary->Clip1() <= 1 )
+					const int lowClip = ( myPrimary->GetMaxClip1() > 2 ) ? 1 : 0;
+					if ( myPrimary->Clip1() <= lowClip )
 					{
 						return SuspendFor( new CTFBotRetreatToCover, "Moving to cover to reload" );
 					}
@@ -324,12 +247,12 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::Update( CTFBot *me, float interval
 			isHurt = me->m_Shared.InCond( TF_COND_BURNING ) || ( (float)me->GetHealth() / (float)me->GetMaxHealth() ) < tf_bot_health_ok_ratio.GetFloat();
 		}
 
-		if ( isHurt && CTFBotGetHealth::IsPossible( me ) )
+		if ( isHurt && me->m_ignoreHealthTimer.IsElapsed() && CTFBotGetHealth::IsPossible( me ) )
 		{
 			return SuspendFor( new CTFBotGetHealth, "Grabbing nearby health" );
 		}
 
-		if ( me->IsAmmoLow() && CTFBotGetAmmo::IsPossible( me ) )
+		if ( me->IsAmmoLow() && me->m_ignoreAmmoTimer.IsElapsed() && CTFBotGetAmmo::IsPossible( me ) )
 		{
 			return SuspendFor( new CTFBotGetAmmo, "Grabbing nearby ammo" );
 		}
@@ -364,9 +287,6 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::Update( CTFBot *me, float interval
 			}
 		}
 	}
-
-	// detonate sticky bomb traps when victims are near
-	MonitorArmedStickyBombs( me );
 
 	// if we're a Spy, avoid bumping into enemies and giving ourselves away
 	if ( me->IsPlayerClass( TF_CLASS_SPY ) )

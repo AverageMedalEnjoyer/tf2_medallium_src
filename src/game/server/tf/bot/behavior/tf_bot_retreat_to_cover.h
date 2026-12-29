@@ -32,6 +32,7 @@ private:
 
 	CTFNavArea *m_coverArea;
 	CountdownTimer m_waitInCoverTimer;
+	CountdownTimer m_giveUpTimer;
 
 	CTFNavArea *FindCoverArea( CTFBot *me );
 };

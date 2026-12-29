@@ -114,13 +114,6 @@ CTFPlayer *CTFBotCivilianBoost::SelectBoostTarget( CTFBot *me )
 			candidates.Remove( i );
 			continue;
 		}
-
-		// Prefer players that don’t already have a recent boost
-		if ( p->m_Shared.InCond( TF2M_COND_BOOST_MINICRITS ) ||
-			 p->m_Shared.InCond( TF2M_COND_BOOST_REFLECT ) )
-		{
-			continue;
-		}
 	}
 
 	if ( candidates.Count() == 0 )
@@ -156,6 +149,11 @@ CTFPlayer *CTFBotCivilianBoost::SelectBoostTarget( CTFBot *me )
 
 		// Slight preference for lower health teammates
 		flScore += ( 1.0f - p->HealthFraction() ) * 200.0f;
+
+		if ( p->m_Shared.InCond( TF2M_COND_BOOST_MINICRITS ) || p->m_Shared.InCond( TF2M_COND_BOOST_REFLECT ) )
+		{
+			flScore -= 2000.0f;
+		}
 
 		if ( flScore > flBestScore )
 		{
@@ -397,10 +395,13 @@ ActionResult< CTFBot > CTFBotCivilianBoost::Update( CTFBot *me, float interval )
 		float flDist = vToMe.Length();
 		const float flDesired = GetAuraRadius( me ) * 0.6f;
 
+		if ( flDist < flDesired && me->IsLineOfSightClear( m_hAuraAnchor ) )
+			return Continue();
+
 		if ( flDist > flDesired )
 		{
 			vToMe.NormalizeInPlace();
-			vGoal += vToMe * flDesired;
+			vGoal += vToMe * ( 0.75f * flDesired );
 		}
 		bHaveGoal = true;
 	}

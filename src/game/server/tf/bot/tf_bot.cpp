@@ -88,7 +88,7 @@ ConVar tf_bot_chat_chance_bybotcount_percentage( "tf_bot_chat_chance_bybotcount_
 ConVar tf_bot_chat_allow_typo( "tf_bot_chat_allow_typo", "0", FCVAR_REPLICATED | FCVAR_NOTIFY, "When set to 1, bots have a 50% chance to make typos in chat messages by randomly removing 1-3 characters." );
 
 ConVar tf_bot_debug_blastjump_spots( "tf_bot_debug_blastjump_spots", "0", FCVAR_CHEAT, "Draw all generated blast jump spots and their valid arc directions" );
-ConVar tf_bot_blastjump_gen_per_frame( "tf_bot_blastjump_gen_per_frame", "200", FCVAR_CHEAT, "How many random nav points to test per frame while generating" );
+ConVar tf_bot_blastjump_gen_per_frame( "tf_bot_blastjump_gen_per_frame", "10", FCVAR_CHEAT, "How many nav areas to test per frame while generating" );
 
 ConVar tf_bot_engineer_use_build_spots( "tf_bot_engineer_use_build_spots", "1", FCVAR_CHEAT, "If set, Engineer bots pick where to put their Sentry from the generated engineer build spots" );
 ConVar tf_bot_debug_engineer_build_spots( "tf_bot_debug_engineer_build_spots", "0", FCVAR_CHEAT, "Draw all generated engineer build spots" );
@@ -105,8 +105,6 @@ extern ConVar tf_bot_path_lookahead_range;
 
 extern ConVar tf_mvm_miniboss_scale;
 
-static CUtlVector< Vector > s_usedOrigins;
-
 static const float kMinSpotSeparation	= 120.0f;
 static const float kUpClearance		= 500.0f;
 static const float kArcClearance	= 500.0f;
@@ -118,32 +116,22 @@ CUtlVector< BlastJumpSpot_t >	g_BlastJumpSpots;
 bool							g_bBlastJumpSpotsReady = false;
 
 // ----------------------------------------------------------------------
-static void ClearAllBlastJumpSpots()
-{
-	g_BlastJumpSpots.RemoveAll();
-	s_usedOrigins.RemoveAll();
-	g_bBlastJumpSpotsReady = false;
-}
-
-// ----------------------------------------------------------------------
 static bool IsTooCloseToExistingBlastJumpSpot( const Vector &pos )
 {
-	for ( int i = 0; i < s_usedOrigins.Count(); ++i )
+	for ( int i = 0; i < g_BlastJumpSpots.Count(); ++i )
 	{
-		if ( ( pos - s_usedOrigins[i] ).LengthSqr() < (kMinSpotSeparation * kMinSpotSeparation) )
+		if ( ( pos - g_BlastJumpSpots[i].m_origin ).IsLengthLessThan( kMinSpotSeparation ) )
 			return true;
 	}
 	return false;
 }
 
 // ----------------------------------------------------------------------
-static bool BlastJumpTraceArcClear( const Vector &start, const Vector &dir )
+static bool BlastJumpTraceArcClear( const Vector &start, const Vector &dir, float sideClearance )
 {
 	Vector cur = start + Vector( 0, 0, 8.0f );
 	const float stepLen = kArcClearance / kArcSegments;
-
-	Vector right( -dir.y, dir.x, 0.0f );
-	right.NormalizeInPlace();
+	const Vector side = sideClearance * Vector( -dir.y, dir.x, 0.0f );
 
 	for ( int i = 1; i <= kArcSegments; ++i )
 	{
@@ -158,16 +146,12 @@ static bool BlastJumpTraceArcClear( const Vector &start, const Vector &dir )
 
 		// Make sure our trace arcs have enough room, as not to cause
 		// blast jumping bots to bonk their head on a wall.
-		Vector sideL = next + right * kSideClearance;
-		Vector sideR = next - right * kSideClearance;
-
-		UTIL_TraceLine( next, sideL, MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &tr );
-		if ( tr.fraction < 1.0f || tr.startsolid )
-			return false;
-
-		UTIL_TraceLine( next, sideR, MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &tr );
-		if ( tr.fraction < 1.0f || tr.startsolid )
-			return false;
+		if ( sideClearance > 0.0f )
+		{
+			UTIL_TraceLine( next - side, next + side, MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &tr );
+			if ( tr.fraction < 1.0f || tr.startsolid )
+				return false;
+		}
 
 		cur = next;
 	}
@@ -175,112 +159,88 @@ static bool BlastJumpTraceArcClear( const Vector &start, const Vector &dir )
 }
 
 // ----------------------------------------------------------------------
+static void FindBlastJumpDirections( const Vector &origin, float sideClearance, CUtlVector< Vector > *dirs )
+{
+	for ( int yaw = 0; yaw < 360; yaw += 45 )
+	{
+		Vector dir;
+		AngleVectors( QAngle( 0, yaw, 0 ), &dir );
+
+		if ( BlastJumpTraceArcClear( origin, dir, sideClearance ) )
+			dirs->AddToTail( dir );
+	}
+}
+
+// ----------------------------------------------------------------------
 void UpdateBlastJumpSpotGeneration()
 {
+	static char s_mapName[ MAX_PATH ] = "";
+	static int s_areaCount = 0;
+	static int s_nextArea = 0;
+	static int s_lastFrame = -1;
+
+	if ( s_lastFrame == gpGlobals->framecount )
+		return;
+
+	s_lastFrame = gpGlobals->framecount;
+
+	const char *mapName = STRING( gpGlobals->mapname );
+	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_areaCount != TheNavAreas.Count() )
+	{
+		Q_strncpy( s_mapName, mapName, sizeof( s_mapName ) );
+		s_areaCount = TheNavAreas.Count();
+		s_nextArea = 0;
+		g_BlastJumpSpots.RemoveAll();
+		g_bBlastJumpSpotsReady = false;
+	}
+
 	if ( g_bBlastJumpSpotsReady )
 		return;
 
-	// Only run while at least one TFBot exists
-	bool anyBot = false;
-	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+	for ( int n = 0; n < tf_bot_blastjump_gen_per_frame.GetInt() && s_nextArea < TheNavAreas.Count(); ++n, ++s_nextArea )
 	{
-		CTFBot *bot = ToTFBot( UTIL_PlayerByIndex( i ) );
-		if ( bot && bot->IsConnected() )
+		CNavArea *area = TheNavAreas[ s_nextArea ];
+
+		const int maxSamples = 4;
+		const int samples = clamp( (int)( area->GetSizeX() * area->GetSizeY() / Square( 2.0f * kMinSpotSeparation ) ), 1, maxSamples );
+
+		for ( int s = 0; s < samples; ++s )
 		{
-			anyBot = true;
-			break;
-		}
-	}
-	if ( !anyBot )
-		return;
+			const Vector origin = ( s == 0 ) ? area->GetCenter() : area->GetRandomPoint();
 
-	const int attempts = tf_bot_blastjump_gen_per_frame.GetInt();
+			if ( IsTooCloseToExistingBlastJumpSpot( origin ) )
+				continue;
 
-	for ( int a = 0; a < attempts; ++a )
-	{
-		CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNavAreaByID(
-			RandomInt( 1, TheNavMesh->GetNavAreaCount() ) );
-		if ( !area )
-			continue;
+			// Never place spots in water
+			if ( UTIL_PointContents( origin ) & MASK_WATER )
+				continue;
 
-		Vector origin = area->GetRandomPoint();
+			// Upward clearance
+			trace_t upTr;
+			UTIL_TraceLine( origin + Vector(0,0,8),
+							origin + Vector(0,0,8 + kUpClearance),
+							MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &upTr );
 
-		// Never place spots in water
-		if ( UTIL_PointContents( origin ) & MASK_WATER )
-			continue;
+			if ( upTr.fraction < 1.0f || upTr.startsolid )
+				continue;
 
-		// Upward clearance
-		trace_t upTr;
-		UTIL_TraceLine( origin + Vector(0,0,8),
-						origin + Vector(0,0,8 + kUpClearance),
-						MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &upTr );
-
-		if ( upTr.fraction < 1.0f || upTr.startsolid )
-			continue;
-
-		static const float yawOffsets[8] = { 0, 45, 90, 135, 180, 225, 270, 315 };
-		CUtlVector< Vector > goodDirs;
-
-		for ( int d = 0; d < 8; ++d )
-		{
-			QAngle ang( 0, yawOffsets[d], 0 );
-			Vector dir;
-			AngleVectors( ang, &dir );
-			dir.z = 0;
-			dir.NormalizeInPlace();
-
-			if ( BlastJumpTraceArcClear( origin, dir ) )
-				goodDirs.AddToTail( dir );
-		}
-
-		// Fallback
-		if ( goodDirs.Count() == 0 )
-		{
-			for ( int d = 0; d < 8; ++d )
+			CUtlVector< Vector > goodDirs;
+			FindBlastJumpDirections( origin, kSideClearance, &goodDirs );
+			if ( goodDirs.Count() == 0 )
 			{
-				QAngle ang( 0, yawOffsets[d], 0 );
-				Vector dir;
-				AngleVectors( ang, &dir );
-				dir.z = 0;
-				dir.NormalizeInPlace();
-
-				Vector cur = origin + Vector( 0, 0, 8.0f );
-				const float stepLen = kArcClearance / kArcSegments;
-				bool ok = true;
-				for ( int i = 1; i <= kArcSegments; ++i )
-				{
-					float t = (float)i / (float)kArcSegments;
-					float height = 4.0f * kArcHeight * t * (1.0f - t);
-					Vector next = origin + dir * (stepLen * i) + Vector( 0, 0, height + 8.0f );
-
-					trace_t tr;
-					UTIL_TraceLine( cur, next, MASK_SOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &tr );
-					if ( tr.fraction < 1.0f || tr.startsolid )
-					{
-						ok = false;
-						break;
-					}
-					cur = next;
-				}
-				if ( ok )
-					goodDirs.AddToTail( dir );
+				FindBlastJumpDirections( origin, 0.0f, &goodDirs );
 			}
+
+			if ( goodDirs.Count() == 0 )
+				continue;
+
+			BlastJumpSpot_t &spot = g_BlastJumpSpots[ g_BlastJumpSpots.AddToTail() ];
+			spot.m_origin = origin;
+			spot.m_validDirs = goodDirs;
 		}
-
-		if ( goodDirs.Count() == 0 )
-			continue;
-
-		if ( IsTooCloseToExistingBlastJumpSpot( origin ) )
-			continue;
-
-		BlastJumpSpot_t &spot = g_BlastJumpSpots[ g_BlastJumpSpots.AddToTail() ];
-		spot.m_origin = origin;
-		spot.m_validDirs = goodDirs;
-		s_usedOrigins.AddToTail( origin );
 	}
 
-	if ( g_BlastJumpSpots.Count() > 280 ||
-		 (gpGlobals->curtime > 20.0f && g_BlastJumpSpots.Count() > 100) )
+	if ( s_nextArea >= TheNavAreas.Count() )
 	{
 		g_bBlastJumpSpotsReady = true;
 		DevMsg( "TFBot: Generated %d blast-jump spots\n", g_BlastJumpSpots.Count() );
@@ -2298,9 +2258,18 @@ CTFBot::CTFBot()
 
 	ClearSniperSpots();
 
-    m_bStickyCombatActive = false;
-	m_stickyAimHoldTimer.Invalidate();
-	//m_stickyLastEnemySeenTimer.Invalidate();
+	m_bIsAggressiveFromBuff = false;
+	m_weaponCommitTimer.Invalidate();
+
+	m_flAnger = 0.0f;
+	m_flCockiness = 0.0f;
+	m_flLastEmotionThink = 0.0f;
+	m_bIsRageQuitting = false;
+	m_nConsecutiveDeathsFromLastKiller = 0;
+	m_iDamageCustom = 0;
+	m_bIsBlastJumping = false;
+	m_bCombatStrafing = false;
+	m_combatStrafeDir = 0;
 
 	ListenForGameEvent( "teamplay_point_startcapture" );
 	ListenForGameEvent( "teamplay_point_captured" );
@@ -2363,9 +2332,8 @@ void CTFBot::Spawn()
 	m_requiredWeaponStack.Clear();
 	SetShouldQuickBuild( false );
 
-    m_bStickyCombatActive = false;
-	m_stickyAimHoldTimer.Invalidate();
-	//m_stickyLastEnemySeenTimer.Invalidate();
+	m_bIsAggressiveFromBuff = false;
+	m_weaponCommitTimer.Invalidate();
 
 	SetSquadFormationError( 0.0f );
 	SetBrokenFormation( false );
@@ -2373,11 +2341,11 @@ void CTFBot::Spawn()
 	GetVisionInterface()->ForgetAllKnownEntities();
 
 	m_bIsBlastJumping = false;
-
-    ClearAllBlastJumpSpots();
-	UpdateBlastJumpSpotGeneration();
-
-    m_usedBlastJumpOrigins.RemoveAll();
+	m_usedBlastJumpOrigins.RemoveAll();
+	m_ignoreMedicTimer.Invalidate();
+	m_ignoreCivilianTimer.Invalidate();
+	m_ignoreAmmoTimer.Invalidate();
+	m_ignoreHealthTimer.Invalidate();
 
     m_flAnger = ( RandomFloat( 0.0f, 1.0f ) < 0.20f )
         ? RandomFloat( 0.10f, 0.50f )
@@ -2385,9 +2353,6 @@ void CTFBot::Spawn()
     m_flCockiness = ( RandomFloat( 0.0f, 1.0f ) < 0.20f )
         ? RandomFloat( 0.10f, 0.90f )
         : 0.0f;
-    m_hatedPlayers.RemoveAll();
-    m_hLastKiller = NULL;
-    m_nConsecutiveDeathsFromLastKiller = 0;
     m_insultTimer.Invalidate();
     m_highAngerTimer.Invalidate();
     m_flLastEmotionThink = 0.0f;
@@ -2455,19 +2420,21 @@ void CTFBot::PhysicsSimulate( void )
     if ( IsAlive() )
 	{
 		UpdateDoubleJump(); // Only used by Scouts
-        UpdateStickybombLauncher();
 		UpdateCombatMovement();
 
 		// We have an offensive buff or a nearby teammate does
 		// Become aggresive
-        if ( HasOffensiveBuff() || HasNearbyBuffedTeammate() )
-	    {
-	    	SetAttribute( CTFBot::AGGRESSIVE );
-    	}
-    	else
-	    {
-		    ClearAttribute( CTFBot::AGGRESSIVE );
-	    }
+		const bool bIsBuffed = HasOffensiveBuff() || HasNearbyBuffedTeammate();
+		if ( bIsBuffed && !HasAttribute( CTFBot::AGGRESSIVE ) )
+		{
+			SetAttribute( CTFBot::AGGRESSIVE );
+			m_bIsAggressiveFromBuff = true;
+		}
+		else if ( !bIsBuffed && m_bIsAggressiveFromBuff )
+		{
+			ClearAttribute( CTFBot::AGGRESSIVE );
+			m_bIsAggressiveFromBuff = false;
+		}
 
 		if ( m_InitialLoadoutLoadTimer.HasStarted() && m_InitialLoadoutLoadTimer.IsElapsed() )
 		{
@@ -2598,8 +2565,11 @@ bool CTFBot::HasNearbyBuffedTeammate( float flRange ) const
 //-----------------------------------------------------------------------------------------------------
 bool CTFBot::IsAdvantageousEngagement( const CKnownEntity *threat ) const
 {
+	if ( !threat || !threat->GetEntity() )
+		return false;
+
 	// We're robots. We don't give a fuck.
-	if ( GetTeamNumber() == TF_TEAM_PVE_INVADERS )
+	if ( TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_INVADERS )
 		return true;
 
 	// We have some kind of offensive buff (uber, civilian boost), we should push up.
@@ -2615,24 +2585,17 @@ bool CTFBot::IsAdvantageousEngagement( const CKnownEntity *threat ) const
 		return true;
 	
 	// Our threat is ubercharged. RETREAT.
-    if ( threat )
+	CBaseEntity *ent = threat->GetEntity();
+	CTFPlayer *pEnemy = ToTFPlayer( ent );
+	if ( pEnemy && pEnemy->IsAlive() )
 	{
-		CBaseEntity *pEnt = threat->GetEntity();
-		CTFPlayer *pEnemy = ToTFPlayer( pEnt );
-		if ( pEnemy && pEnemy->IsAlive() )
+		if ( pEnemy->m_Shared.IsInvulnerable() ||
+			 pEnemy->m_Shared.InCond( TF_COND_INVULNERABLE ) ||
+			 pEnemy->m_Shared.InCond( TF_COND_INVULNERABLE_WEARINGOFF ) )
 		{
-			if ( pEnemy->m_Shared.IsInvulnerable() ||
-				 pEnemy->m_Shared.InCond( TF_COND_INVULNERABLE ) ||
-				 pEnemy->m_Shared.InCond( TF_COND_INVULNERABLE_WEARINGOFF ) )
-			{
-				return false;
-			}
+			return false;
 		}
 	}
-
-	CBaseEntity *ent = threat->GetEntity();
-	if ( !ent )
-		return false;
 
 	// We should not engage sentry guns that are too far away, unless we have a good reason to.
 	if ( ent->IsBaseObject() )
@@ -2686,18 +2649,41 @@ bool CTFBot::IsAdvantageousEngagement( const CKnownEntity *threat ) const
 	}
 
 	// If we are these classes, we should not engage a Heavy at close range if the Heavy has more than 40% health.
-	if ( myClass == ( TF_CLASS_ENGINEER | TF_CLASS_MEDIC | TF_CLASS_SPY | TF_CLASS_SNIPER ) )
+	if ( myClass == TF_CLASS_ENGINEER || myClass == TF_CLASS_MEDIC || myClass == TF_CLASS_SPY || myClass == TF_CLASS_SNIPER )
 	{
 		if ( theirClass == TF_CLASS_HEAVYWEAPONS )
 		{
 			const float HeavyEngageRange = 500.0f;
-			if ( IsRangeLessThan( enemy, HeavyEngageRange ) && theirHealthFrac > 0.5f )
+			if ( IsRangeLessThan( enemy, HeavyEngageRange ) && theirHealthFrac > 0.4f )
 				return false;
 		}
 	}
 
 	return true;
 }
+
+
+//-----------------------------------------------------------------------------------------------------
+static bool IsInOwnSpawnRoom( CBaseCombatCharacter *who )
+{
+	CTFNavArea *area = (CTFNavArea *)who->GetLastKnownArea();
+	return area && area->HasAttributeTF( who->GetTeamNumber() == TF_TEAM_RED ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE );
+}
+
+
+//-----------------------------------------------------------------------------------------------------
+bool CTFBot::IsWaitingForSetup( const CKnownEntity *threat ) const
+{
+	if ( !TFGameRules()->InSetup() )
+		return false;
+
+	if ( IsInOwnSpawnRoom( const_cast< CTFBot * >( this ) ) )
+		return true;
+
+	CBaseCombatCharacter *enemy = ( threat && threat->GetEntity() ) ? threat->GetEntity()->MyCombatCharacterPointer() : NULL;
+	return enemy && IsInOwnSpawnRoom( enemy );
+}
+
 
 //-----------------------------------------------------------------------------------------------------
 void CTFBot::StartCombatStrafe()
@@ -2712,20 +2698,26 @@ void CTFBot::StartCombatStrafe()
 	UTIL_TraceLine( WorldSpaceCenter(), WorldSpaceCenter() + vecRight * 100.0f,
 					MASK_SOLID_BRUSHONLY, this, COLLISION_GROUP_NONE, &trRight );
 
+	const ILocomotion *mover = GetLocomotionInterface();
+	const bool bLeftOpen = trLeft.fraction >= 0.5f && !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() - vecRight * 100.0f );
+	const bool bRightOpen = trRight.fraction >= 0.5f && !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() + vecRight * 100.0f );
+
+	m_combatStrafeCooldownTimer.Start( RandomFloat( 0.35f, 0.80f ) );
+
 	int dir = 0;
-	if ( trLeft.fraction < 0.5f && trRight.fraction >= 0.5f )
-		dir = +1;		// Left blocked, go right.
-	else if ( trRight.fraction < 0.5f && trLeft.fraction >= 0.5f )
-		dir = -1;		// Right blocked, go left.
-	else
+	if ( bLeftOpen && bRightOpen )
 		dir = ( RandomInt( 0, 1 ) == 0 ) ? -1 : +1;
+	else if ( bRightOpen )
+		dir = +1;
+	else if ( bLeftOpen )
+		dir = -1;
+	else
+		return;
 
 	m_combatStrafeDir = dir;
 	m_bCombatStrafing = true;
 
 	m_combatStrafeTimer.Start( RandomFloat( 0.25f, 0.55f ) );
-
-	m_combatStrafeCooldownTimer.Start( RandomFloat( 0.35f, 0.80f ) );
 }
 
 
@@ -2747,6 +2739,11 @@ void CTFBot::UpdateCombatMovement()
 {
 	bool bMVM = ( TFGameRules() && TFGameRules()->IsMannVsMachineMode() && ( GetTeamNumber() == TF_TEAM_PVE_INVADERS && HasTheFlag() ) ) || ( IsPlayerClass( TF_CLASS_SCOUT ) && IsMiniBoss() );
 	bool bIsBadTime = PointInRespawnRoom( this, WorldSpaceCenter() ) || m_bIsBlastJumping;
+
+	bIsBadTime = bIsBadTime || HasAttribute( CTFBot::DISABLE_DODGE ) || m_Shared.IsStealthed() || m_Shared.InCond( TF_COND_DISGUISED ) || m_Shared.InCond( TF_COND_DISGUISING );
+
+	CTFWeaponBase *pWeapon = GetActiveTFWeapon();
+	bIsBadTime = bIsBadTime || ( IsPlayerClass( TF_CLASS_ENGINEER ) && ( !pWeapon || pWeapon->IsMeleeWeapon() || !IsCombatWeapon( pWeapon ) ) );
 
 	// We shouldn't be combat strafing or jumping in these situations
 	const CKnownEntity *threat = GetVisionInterface()->GetPrimaryKnownThreat( true );
@@ -3002,322 +2999,199 @@ void CTFBot::UpdateDoubleJump()
 }
 
 
-//-----------------------------------------------------------------------------
-bool CTFBot::ShouldUseStickybombLauncher() const
+//-----------------------------------------------------------------------------------------------------
+static bool CanReloadLauncher( CTFBot *me, CTFWeaponBase *launcher )
 {
-	if ( !IsPlayerClass( TF_CLASS_DEMOMAN ) )
-		return false;
-
-	CTFPipebombLauncher *sticky = dynamic_cast< CTFPipebombLauncher * >( Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-	if ( !sticky || IsWeaponRestricted( sticky ) )
-		return false;
-
-	// Never override our behavior when we're doing other things with stickies
-	//if ( CTFBotPrepareStickybombTrap::IsPossible( const_cast< CTFBot * >( this ) ) )
-	//	return false;
-
-	//CObjectSentrygun *sentry = GetEnemySentry();
-	//if ( sentry && sentry->IsAlive() )
-	//	return false;
-
-	const CKnownEntity *threat = GetVisionInterface()->GetPrimaryKnownThreat( true );
-
-	if ( !threat || !threat->GetEntity() )
-		return false;
-
-	float flDistSq = ( GetAbsOrigin() - threat->GetEntity()->GetAbsOrigin() ).LengthSqr();
-	if ( flDistSq <= ( 300.0f * 300.0f ) )
-		return false;
-
-	return true;
+	return launcher->Clip1() < launcher->GetMaxClip1() && me->GetAmmoCount( launcher->GetPrimaryAmmoType() ) > 0;
 }
 
 
-//-----------------------------------------------------------------------------
-void CTFBot::AimStickybombLauncher( const CKnownEntity *threat )
+//-----------------------------------------------------------------------------------------------------
+CTFWeaponBase *CTFBot::SelectDemomanLauncher( CTFWeaponBase *primary, CTFWeaponBase *secondary, const CKnownEntity *threat )
 {
-	if ( !threat || !threat->GetEntity() )
-		return;
+	CTFWeaponBase *pipes = ( primary && primary->HasAmmo() ) ? primary : NULL;
 
-	Vector aimSpot = threat->GetLastKnownPosition();
-	bool bIsVisible = ( threat->IsVisibleInFOVNow() || threat->GetTimeSinceLastSeen() < 1.25f );
-
-	if ( bIsVisible )
+	CTFPipebombLauncher *stickies = dynamic_cast< CTFPipebombLauncher * >( secondary );
+	if ( stickies && ( !stickies->HasAmmo() || stickies->GetWeaponProjectileType() == TF_PROJECTILE_PIPEBOMB_PRACTICE ) )
 	{
-		aimSpot = threat->GetEntity()->WorldSpaceCenter();
-		aimSpot.z = threat->GetEntity()->GetAbsOrigin().z;
+		stickies = NULL;
 	}
-	else
+
+	if ( !pipes || !stickies )
 	{
-		aimSpot = threat->GetLastKnownPosition();
-		Vector toLast = aimSpot - EyePosition();
-		toLast.z = 0.0f;
-		if ( toLast.NormalizeInPlace() > 0.0f )
+		return pipes ? pipes : stickies;
+	}
+
+	CTFWeaponBase *current = m_Shared.GetActiveTFWeapon();
+	if ( current != pipes && current != stickies )
+	{
+		current = NULL;
+	}
+
+	if ( !threat || !threat->GetEntity() || !threat->WasEverVisible() || threat->GetTimeSinceLastSeen() > 5.0f )
+	{
+		if ( current && CanReloadLauncher( this, current ) )
+			return current;
+
+		if ( current != pipes && CanReloadLauncher( this, pipes ) )
+			return pipes;
+
+		return ( current && !CanReloadLauncher( this, stickies ) ) ? current : stickies;
+	}
+
+	const float pipeRange = 250.0f;
+	const float stickyRange = 450.0f;
+	const float maxPipeRange = ( current == pipes ) ? 1100.0f : 900.0f;
+	const float range = GetRangeTo( threat->GetLastKnownPosition() );
+
+	CTFWeaponBase *desired = current ? current : stickies;
+	if ( range < pipeRange )
+	{
+		desired = pipes;
+	}
+	else if ( range > stickyRange || threat->GetEntity()->IsBaseObject() )
+	{
+		desired = stickies;
+	}
+
+	CTFWeaponBase *other = ( desired == pipes ) ? stickies : pipes;
+	if ( desired->Clip1() <= 0 && other->Clip1() > 0 && range < maxPipeRange )
+	{
+		desired = other;
+	}
+
+	if ( desired != current )
+	{
+		if ( current && current->Clip1() > 0 && !m_weaponCommitTimer.IsElapsed() )
+			return current;
+
+		m_weaponCommitTimer.Start( 2.0f );
+	}
+
+	return desired;
+}
+
+
+//-----------------------------------------------------------------------------------------------------
+static float EstimateStickyDamage( CTFGrenadePipebombProjectile *sticky, CBaseEntity *victim )
+{
+	Vector closeSpot;
+	victim->CollisionProp()->CalcNearestPoint( sticky->GetAbsOrigin(), &closeSpot );
+
+	const float range = sticky->GetAbsOrigin().DistTo( closeSpot );
+	const float radius = sticky->GetDamageRadius();
+	if ( range >= radius )
+		return 0.0f;
+
+	Vector toVictim = victim->WorldSpaceCenter() - sticky->GetAbsOrigin();
+	toVictim.NormalizeInPlace();
+
+	trace_t trace;
+	NextBotTraceFilterIgnoreActors filter( NULL, COLLISION_GROUP_NONE );
+	UTIL_TraceLine( sticky->GetAbsOrigin() + 8.0f * toVictim, victim->WorldSpaceCenter(), MASK_SOLID_BRUSHONLY, &filter, &trace );
+	if ( trace.DidHit() && trace.m_pEnt != victim && !trace.startsolid )
+		return 0.0f;
+
+	return sticky->GetDamage() * RemapVal( range, 0.0f, radius, 1.0f, 0.5f );
+}
+
+
+//-----------------------------------------------------------------------------------------------------
+bool CTFBot::ShouldDetonateStickies( bool *isTooClose ) const
+{
+	*isTooClose = false;
+
+	CTFPipebombLauncher *launcher = dynamic_cast< CTFPipebombLauncher * >( Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
+	if ( !launcher || launcher->GetPipeBombCount() == 0 || launcher->GetWeaponProjectileType() == TF_PROJECTILE_PIPEBOMB_PRACTICE )
+		return false;
+
+	Vector forward;
+	const_cast< CTFBot * >( this )->EyeVectors( &forward );
+
+	const float selfDamageRatio = 0.75f;
+	float selfDamage = 0.0f;
+
+	CUtlVector< CTFGrenadePipebombProjectile * > armedVector;
+	const CUtlVector< CHandle< CTFGrenadePipebombProjectile > > &stickyVector = launcher->GetPipeBombVector();
+	FOR_EACH_VEC( stickyVector, i )
+	{
+		CTFGrenadePipebombProjectile *sticky = stickyVector[i];
+		if ( !sticky || gpGlobals->curtime - sticky->m_flCreationTime < sticky->GetLiveTime() )
+			continue;
+
+		if ( launcher->GetDetonateMode() == TF_DETONATE_MODE_DOT && GetRangeTo( sticky ) > sticky->GetDamageRadius() )
 		{
-			aimSpot += toLast * 80.0f;
+			Vector toSticky = sticky->WorldSpaceCenter() - const_cast< CTFBot * >( this )->EyePosition();
+			toSticky.NormalizeInPlace();
+
+			const float detonateDot = 0.975f;
+			if ( DotProduct( toSticky, forward ) < detonateDot )
+				continue;
 		}
-		aimSpot.z = threat->GetLastKnownPosition().z;
+
+		armedVector.AddToTail( sticky );
+		selfDamage += selfDamageRatio * EstimateStickyDamage( sticky, const_cast< CTFBot * >( this ) );
 	}
 
-	trace_t tr;
-	UTIL_TraceLine( EyePosition(), aimSpot, MASK_SHOT, this, COLLISION_GROUP_NONE, &tr );
+	if ( armedVector.Count() == 0 )
+		return false;
 
-	// If a wall blocks the direct line to our target spot
-	if ( tr.fraction < 1.0f && tr.DidHitWorld() )
+	float enemyDamage = 0.0f;
+	bool isBuildingReady = false;
+
+	CUtlVector< CKnownEntity > knownVector;
+	GetVisionInterface()->CollectKnownEntities( &knownVector );
+
+	FOR_EACH_VEC( knownVector, i )
 	{
-		float distToHit = ( tr.endpos - EyePosition() ).Length();
+		CBaseEntity *victim = knownVector[i].GetEntity();
+		if ( !victim || knownVector[i].IsObsolete() || !victim->IsAlive() || !IsEnemy( victim ) || GetVisionInterface()->IsIgnored( victim ) )
+			continue;
 
-		// Wall is too close, don't bother trying to aim at it, just fire at the last-known position.
-		if ( distToHit < 60.0f )
+		if ( !knownVector[i].IsVisibleInFOVNow() && knownVector[i].GetTimeSinceLastKnown() > 1.0f )
+			continue;
+
+		CTFPlayer *player = ToTFPlayer( victim );
+		if ( player && player->m_Shared.IsInvulnerable() )
+			continue;
+
+		float damage = 0.0f;
+		int hitCount = 0;
+		FOR_EACH_VEC( armedVector, s )
 		{
-			return; 
+			const float stickyDamage = EstimateStickyDamage( armedVector[s], victim );
+			if ( stickyDamage > 0.0f )
+			{
+				damage += stickyDamage;
+				++hitCount;
+			}
+		}
+
+		if ( victim->IsBaseObject() )
+		{
+			const int enoughStickies = TFGameRules()->IsMannVsMachineMode() ? 5 : 3;
+			if ( hitCount >= enoughStickies || ( hitCount > 0 && damage >= victim->GetHealth() ) )
+			{
+				isBuildingReady = true;
+			}
 		}
 		else
 		{
-			Vector toHit = tr.endpos - EyePosition();
-			toHit.z = 0.0f;
-			toHit.NormalizeInPlace();
-
-			aimSpot = tr.endpos - ( toHit * 15.0f );
-			aimSpot.z = threat->GetLastKnownPosition().z;
+			enemyDamage += damage;
 		}
 	}
 
-	GetBodyInterface()->AimHeadTowards( aimSpot, IBody::CRITICAL, 0.25f, NULL, "Aiming sticky" );
-}
-
-
-//-----------------------------------------------------------------------------
-bool CTFBot::StickiesNearEnemies() const
-{
-	CTFPipebombLauncher *sticky = dynamic_cast< CTFPipebombLauncher * >( Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-	if ( !sticky )
+	if ( enemyDamage <= 0.0f && !isBuildingReady )
 		return false;
 
-	const CUtlVector< CHandle< CTFGrenadePipebombProjectile > > &pipeVector = sticky->GetPipeBombVector();
-	if ( pipeVector.Count() == 0 )
+	const float acceptableSelfDamage = 0.4f * GetHealth();
+	if ( selfDamage > acceptableSelfDamage && !m_Shared.IsInvulnerable() )
+	{
+		*isTooClose = true;
 		return false;
-
-	const float enemyDetonateRadius = 200.0f;
-	const float selfSafeRadius      = 220.0f;
-
-	CUtlVector< CTFPlayer * > enemyVector;
-	CollectPlayers( &enemyVector, GetEnemyTeam( GetTeamNumber() ), COLLECT_ONLY_LIVING_PLAYERS );
-
-	for ( int i = 0; i < pipeVector.Count(); ++i )
-	{
-		CTFGrenadePipebombProjectile *pipe = pipeVector[i];
-		if ( !pipe )
-			continue;
-
-		// Is an enemy close enough that we want to det?
-		bool bEnemyNear = false;
-		for ( int e = 0; e < enemyVector.Count(); ++e )
-		{
-			if ( ( pipe->GetAbsOrigin() - enemyVector[e]->GetAbsOrigin() ).IsLengthLessThan( enemyDetonateRadius ) )
-			{
-				bEnemyNear = true;
-				break;
-			}
-		}
-
-		if ( !bEnemyNear )
-			continue;
-
-		// Only detonate if we are safely away from the blast radius
-		if ( ( pipe->GetAbsOrigin() - GetAbsOrigin() ).IsLengthLessThan( selfSafeRadius ) )
-			continue;
-
-		return true;	// Enemy near and we're safe, detonate.
 	}
 
-	return false;
-}
-
-
-//-----------------------------------------------------------------------------
-void CTFBot::DetonateStickies()
-{
-	if ( !IsPlayerClass( TF_CLASS_DEMOMAN ) )
-		return;
-
-	CTFPipebombLauncher *sticky = dynamic_cast< CTFPipebombLauncher * >( Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-	if ( !sticky || sticky->GetPipeBombCount() == 0 )
-		return;
-
-	// Never auto-detonate when we're doing other things with stickies
-	//if ( CTFBotPrepareStickybombTrap::IsPossible( this ) )
-	//	return;
-
-	//CObjectSentrygun *sentry = GetEnemySentry();
-	//if ( sentry && sentry->IsAlive() )
-	//	return;
-
-	if ( StickiesNearEnemies() )
-	{
-		PressAltFireButton();
-	}
-}
-
-
-//-----------------------------------------------------------------------------
-void CTFBot::UpdateStickybombLauncher()
-{
-	if ( !IsPlayerClass( TF_CLASS_DEMOMAN ) || !IsAlive() )
-		return;
-
-	const CKnownEntity *threat = GetVisionInterface()->GetPrimaryKnownThreat( true );
-	if ( threat && threat->IsVisibleInFOVNow() )
-	{
-		m_stickyLastEnemySeenTimer.Start( 25.0f );
-	}
-
-	CTFPipebombLauncher *sticky = dynamic_cast< CTFPipebombLauncher * >( Weapon_GetSlot( TF_WPN_TYPE_SECONDARY ) );
-
-	// Avoid our own stickies if they are near enemies
-	if ( sticky && StickiesNearEnemies() )
-	{
-		const CUtlVector< CHandle< CTFGrenadePipebombProjectile > > &pipes = sticky->GetPipeBombVector();
-		const float avoidRadius = 230.0f;
-
-		for ( int i = 0; i < pipes.Count(); ++i )
-		{
-			CTFGrenadePipebombProjectile *pipe = pipes[i];
-			if ( !pipe )
-				continue;
-
-			bool bDangerous = false;
-			CUtlVector< CTFPlayer * > enemies;
-			CollectPlayers( &enemies, GetEnemyTeam( GetTeamNumber() ), COLLECT_ONLY_LIVING_PLAYERS );
-			for ( int e = 0; e < enemies.Count(); ++e )
-			{
-				if ( ( pipe->GetAbsOrigin() - enemies[e]->GetAbsOrigin() ).IsLengthLessThan( 150.0f ) )
-				{
-					bDangerous = true;
-					break;
-				}
-			}
-
-			if ( bDangerous )
-			{
-				Vector toPipe = pipe->GetAbsOrigin() - GetAbsOrigin();
-				toPipe.z = 0.0f;
-				if ( toPipe.NormalizeInPlace() > 0.0f )
-				{
-					Vector safePos = pipe->GetAbsOrigin() + toPipe * ( avoidRadius + 30.0f );
-					GetLocomotionInterface()->Approach( safePos, 1.0f );
-				}
-			}
-		}
-	}
-
-	DetonateStickies();
-
-	bool bWantSticky = ShouldUseStickybombLauncher();
-
-	if ( bWantSticky )
-	{
-		if ( !m_bStickyCombatActive )
-		{
-			m_bStickyCombatActive = true;
-
-			if ( sticky )
-			{
-				PushRequiredWeapon( sticky );
-			}
-		}
-
-		if ( sticky )
-		{
-			if ( m_Shared.GetActiveTFWeapon() != sticky )
-			{
-				Weapon_Switch( sticky );
-			}
-		}
-
-		/*
-		if ( threat && threat->GetEntity() )
-		{
-			const float stickyHoldRange     = 420.0f;
-			const float stickyHoldTolerance = 70.0f;
-
-			Vector threatPos = threat->GetLastKnownPosition();
-			float dist = GetRangeTo( threatPos );
-
-			if ( dist < stickyHoldRange - stickyHoldTolerance )
-			{
-				// Too close → back away
-				Vector away = GetAbsOrigin() - threatPos;
-				away.z = 0.0f;
-				if ( away.NormalizeInPlace() > 0.0f )
-				{
-					Vector holdPos = threatPos + away * stickyHoldRange;
-					GetLocomotionInterface()->Approach( holdPos, 1.0f );
-				}
-			}
-			else if ( dist > stickyHoldRange + stickyHoldTolerance )
-			{
-				// Too far → close the gap a little
-				Vector toward = threatPos - GetAbsOrigin();
-				toward.z = 0.0f;
-				if ( toward.NormalizeInPlace() > 0.0f )
-				{
-					Vector holdPos = GetAbsOrigin() + toward * ( dist - stickyHoldRange );
-					GetLocomotionInterface()->Approach( holdPos, 1.0f );
-				}
-			}
-		}
-		*/
-
-		if ( threat )
-		{
-			AimStickybombLauncher( threat );
-
-			float flDist = ( threat->GetLastKnownPosition() - WorldSpaceCenter() ).Length();
-
-			float flChargeDuration;
-			if ( flDist > 400.0f )
-			{
-				float flNormalizedDist = clamp( ( flDist - 400.0f ) / 1400.0f, 0.0f, 1.0f );
-				flChargeDuration = 0.04f + flNormalizedDist * 0.85f;
-			}
-			else
-			{
-				flChargeDuration = 0.04f;
-			}
-
-			if ( flChargeDuration < 0.04f )
-				flChargeDuration = 0.04f;
-
-			if ( flChargeDuration > 0.9f )
-				flChargeDuration = 0.9f;
-			
-			if ( !m_stickyAimHoldTimer.HasStarted() || m_stickyAimHoldTimer.IsElapsed() )
-			{
-				m_stickyAimHoldTimer.Start( flChargeDuration );
-				PressFireButton(flChargeDuration);
-			}
-			else
-			{
-				ReleaseFireButton();
-			}
-		}
-	}
-	else
-	{
-		if ( m_bStickyCombatActive || ( sticky && m_Shared.GetActiveTFWeapon() == sticky ) )
-		{
-			PopRequiredWeapon();
-			m_bStickyCombatActive = false;
-
-			// We're too close to the enemy, switch to primary weapon if possible.
-			CTFWeaponBase *primary = dynamic_cast< CTFWeaponBase * >( Weapon_GetSlot( TF_WPN_TYPE_PRIMARY ) );
-			if ( primary && !IsWeaponRestricted( primary ) )
-			{
-				Weapon_Switch( primary );
-			}
-		}
-	}
+	return true;
 }
 
 
@@ -3597,7 +3471,7 @@ void CTFBot::FireGameEvent( IGameEvent *event )
                 m_flAnger     = Max( 0.0f, m_flAnger - 0.05f );
                 m_flCockiness = Min( 1.0f, m_flCockiness + 0.05f );
 
-                bool bWasRevenge = this->m_Shared.IsPlayerDominated( pVictim->entindex() );
+                bool bWasRevenge = ( event->GetInt( "death_flags" ) & TF_DEATH_REVENGE ) != 0;
 
                 if ( bWasRevenge )
                 {
@@ -3631,6 +3505,7 @@ void CTFBot::Event_Killed( const CTakeDamageInfo &info )
 	BaseClass::Event_Killed( info );
 
     m_hKiller = info.GetAttacker();
+	m_iDamageCustom = info.GetDamageCustom();
 	m_bKilledByCrit = ( info.GetDamageType() & DMG_CRITICAL ) != 0;
 
 	m_bKilledByRandomCrit = false;
@@ -3661,7 +3536,7 @@ void CTFBot::Event_Killed( const CTakeDamageInfo &info )
 	}
 
 	// announce Spies
-	if ( TFGameRules()->IsMannVsMachineMode() )
+	if ( TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_INVADERS )
 	{
 		if ( IsPlayerClass( TF_CLASS_SPY ) )
 		{
@@ -3815,7 +3690,7 @@ void CTFBot::Event_Killed( const CTakeDamageInfo &info )
         m_flAnger = Min( 1.0f, m_flAnger + 0.05f );
 
         // Domination check
-        if ( this->m_Shared.IsPlayerDominated( pKillerPlayer->entindex() ) ||
+        if ( m_Shared.IsPlayerDominatingMe( pKillerPlayer->entindex() ) ||
              m_nConsecutiveDeathsFromLastKiller >= 3 )
         {
             m_flAnger = Min( 1.0f, m_flAnger + 0.25f );
@@ -3823,8 +3698,14 @@ void CTFBot::Event_Killed( const CTakeDamageInfo &info )
 
         // Update "hatred" list
         bool bFound = false;
-        for ( int i = 0; i < m_hatedPlayers.Count(); ++i )
+        for ( int i = m_hatedPlayers.Count() - 1; i >= 0; --i )
         {
+            if ( !m_hatedPlayers[i].m_hPlayer )
+            {
+                m_hatedPlayers.Remove( i );
+                continue;
+            }
+
             if ( m_hatedPlayers[i].m_hPlayer == pKillerPlayer )
             {
                 m_hatedPlayers[i].m_nDeathsToThem++;
@@ -3926,10 +3807,9 @@ CTeamControlPoint *CTFBot::SelectPointToCapture( CUtlVector< CTeamControlPoint *
 	if ( areAllPointsCombatFree )
 	{
 		const float decisionPeriod = 60.0f;
-		int which = captureVector->Count() * TransientlyConsistentRandomValue( decisionPeriod );
-		which = clamp( which, 0, captureVector->Count()-1 );
+		int which = entindex() + (int)( gpGlobals->curtime / decisionPeriod );
 
-		return captureVector->Element( which );
+		return captureVector->Element( which % captureVector->Count() );
 	}
 
 	// choose the point with the least combat
@@ -3943,29 +3823,21 @@ CTeamControlPoint *CTFBot::SelectPointToDefend( CUtlVector< CTeamControlPoint * 
 	if ( !defendVector || defendVector->Count() == 0 )
 		return NULL;
 
-	CTeamControlPoint *contested = NULL;
-	float bestDistSq = FLT_MAX;
-	for ( int i = 0; i < defendVector->Count(); ++i )
-	{
-		CTeamControlPoint *point = defendVector->Element( i );
-		if ( point && point->LastContestedAt() > 0.0f &&
-			 ( gpGlobals->curtime - point->LastContestedAt() ) < 5.0f )
-		{
-			float distSq = ( point->GetAbsOrigin() - GetAbsOrigin() ).LengthSqr();
-			if ( distSq < bestDistSq )
-			{
-				bestDistSq = distSq;
-				contested = point;
-			}
-		}
-	}
-	if ( contested )
-		return contested;
-
 	if ( HasAttribute( CTFBot::PRIORITIZE_DEFENSE ) )
-		return SelectClosestControlPointByTravelDistance( defendVector );
+	{
+		CTeamControlPoint *closestPoint = SelectClosestControlPointByTravelDistance( defendVector );
+		if ( closestPoint )
+			return closestPoint;
+	}
 
-	return defendVector->Element( RandomInt( 0, defendVector->Count() - 1 ) );
+	const float decisionPeriod = 60.0f;
+	int which = entindex();
+	if ( !IsPlayerClass( TF_CLASS_ENGINEER ) && !IsPlayerClass( TF_CLASS_SNIPER ) )
+	{
+		which += (int)( gpGlobals->curtime / decisionPeriod );
+	}
+
+	return defendVector->Element( which % defendVector->Count() );
 }
 
 
@@ -3988,50 +3860,44 @@ CTeamControlPoint *CTFBot::GetMyControlPoint( void ) const
 	CUtlVector< CTeamControlPoint * > defendVector;
 	TFGameRules()->CollectDefendPoints( const_cast< CTFBot * >( this ), &defendVector );
 
+	CTeamControlPoint *threatenedPoint = NULL;
+	float threatenedRange = FLT_MAX;
+	if ( !IsPlayerClass( TF_CLASS_ENGINEER ) && !IsPlayerClass( TF_CLASS_SNIPER ) )
 	{
-		CTeamControlPoint *threatened = NULL;
-		float bestDistSq = FLT_MAX;
-		for ( int i = 0; i < defendVector.Count(); ++i )
+		FOR_EACH_VEC( defendVector, i )
 		{
-			CTeamControlPoint *point = defendVector[i];
-			if ( !point )
-				continue;
-
-			if ( point->LastContestedAt() > 0.0f &&
-				 ( gpGlobals->curtime - point->LastContestedAt() ) < 5.0f )
+			const float range = GetAbsOrigin().DistTo( defendVector[i]->GetAbsOrigin() );
+			if ( range < threatenedRange && IsEnemyCapturingPoint( defendVector[i] ) )
 			{
-				float distSq = ( point->GetAbsOrigin() - GetAbsOrigin() ).LengthSqr();
-				if ( distSq < bestDistSq )
-				{
-					bestDistSq = distSq;
-					threatened = point;
-				}
+				threatenedPoint = defendVector[i];
+				threatenedRange = range;
 			}
-		}
-
-		if ( threatened && bestDistSq < ( 2500.0f * 2500.0f ) )
-		{
-			m_myControlPoint = threatened;
-			return m_myControlPoint;
 		}
 	}
 
 	bool bOnOffense = ( TFGameRules()->IsAttackDefenseMode() && GetTeamNumber() == TF_TEAM_BLUE );
-	
+
 	// Some attributes and classes prioritize defense (unless we're on the attacking team)
 	if ( ( ( IsPlayerClass( TF_CLASS_ENGINEER ) || IsPlayerClass( TF_CLASS_SNIPER ) ) && !bOnOffense ) || HasAttribute( CTFBot::PRIORITIZE_DEFENSE ) )
 	{
 		if ( defendVector.Count() > 0 )
 		{
-			m_myControlPoint = SelectPointToDefend( &defendVector );
+			m_myControlPoint = threatenedPoint ? threatenedPoint : SelectPointToDefend( &defendVector );
 			return m_myControlPoint;
 		}
 	}
 
-	// if we have a point we can capture - do it
-	m_myControlPoint = SelectPointToCapture( &captureVector );
+	CTeamControlPoint *capturePoint = SelectPointToCapture( &captureVector );
 
-	if ( m_myControlPoint == NULL )
+	if ( threatenedPoint && ( !capturePoint || threatenedRange < GetAbsOrigin().DistTo( capturePoint->GetAbsOrigin() ) ) )
+	{
+		m_myControlPoint = threatenedPoint;
+	}
+	else if ( capturePoint )
+	{
+		m_myControlPoint = capturePoint;
+	}
+	else
 	{
 		// otherwise, defend our point(s) from capture
 		m_myControlPoint = SelectPointToDefend( &defendVector );
@@ -4253,6 +4119,30 @@ bool CTFBot::IsPointBeingCaptured( CTeamControlPoint *point ) const
 	{
 		// the point is, or was very recently, contested
 		return true;
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool CTFBot::IsEnemyCapturingPoint( CTeamControlPoint *point ) const
+{
+	if ( point == NULL || point->GetOwner() != GetTeamNumber() )
+		return false;
+
+	const int enemyTeam = GetEnemyTeam( GetTeamNumber() );
+	if ( ObjectiveResource()->GetCappingTeam( point->GetPointIndex() ) == enemyTeam )
+		return true;
+
+	CUtlVector< CTFPlayer * > enemyVector;
+	CollectPlayers( &enemyVector, enemyTeam, COLLECT_ONLY_LIVING_PLAYERS );
+
+	FOR_EACH_VEC( enemyVector, i )
+	{
+		CTriggerAreaCapture *trigger = enemyVector[i]->GetControlPointStandingOn();
+		if ( trigger && trigger->GetControlPoint() == point && enemyVector[i]->IsCapturingPoint() )
+			return true;
 	}
 
 	return false;
@@ -5248,9 +5138,14 @@ float CTFBot::GetDesiredAttackRange( void ) const
 		return FLT_MAX;
 	}
 
-	if ( myWeapon->IsWeapon( TF_WEAPON_ROCKETLAUNCHER | TF_WEAPON_PIPEBOMBLAUNCHER ) && !( TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_DEFENDERS ) )
+	if ( myWeapon->IsWeapon( TF_WEAPON_ROCKETLAUNCHER ) && !( TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_DEFENDERS ) )
 	{
 		return 1250.0f;
+	}
+
+	if ( myWeapon->IsWeapon( TF_WEAPON_PIPEBOMBLAUNCHER ) )
+	{
+		return 750.0f;
 	}
 
 	// bullet spray weapons, grenades, etc
@@ -5305,6 +5200,22 @@ bool CTFBot::EquipRequiredWeapon( void )
 
 
 //-----------------------------------------------------------------------------------------------------
+static void SwitchToGun( CTFBot *me, CTFWeaponBase *gun )
+{
+	CTFWeaponBase *current = me->GetActiveTFWeapon();
+	if ( !gun || gun == current )
+		return;
+
+	const bool isCurrentUsable = current && me->IsCombatWeapon( current ) && !current->IsMeleeWeapon() && ( current->Clip1() != 0 || current->AutoFiresFullClip() );
+	if ( isCurrentUsable && !me->m_weaponCommitTimer.IsElapsed() )
+		return;
+
+	me->m_weaponCommitTimer.Start( 1.0f );
+	me->Weapon_Switch( gun );
+}
+
+
+//-----------------------------------------------------------------------------------------------------
 // Equip the best weapon we have to attack the given threat
 void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 {
@@ -5341,7 +5252,6 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 		secondary = NULL;
 	}
 
-	// no secondary weapons in MvM
 	if ( TFGameRules()->IsMannVsMachineMode() )
 	{
 		if ( IsPlayerClass( TF_CLASS_MEDIC ) && IsInASquad() && GetSquad() && !GetSquad()->IsLeader( this ) )
@@ -5351,7 +5261,10 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 			return;
 		}
 
-		secondary = NULL;
+		if ( GetTeamNumber() == TF_TEAM_PVE_INVADERS )
+		{
+			secondary = NULL;
+		}
 	}
 
 	CTFWeaponBase *melee = dynamic_cast< CTFWeaponBase *>( Weapon_GetSlot( TF_WPN_TYPE_MELEE ) );
@@ -5374,6 +5287,18 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 		gun = melee;
 	}
 
+	if ( IsPlayerClass( TF_CLASS_DEMOMAN ) )
+	{
+		CTFWeaponBase *launcher = SelectDemomanLauncher( primary, secondary, threat );
+		gun = launcher ? launcher : melee;
+		if ( gun )
+		{
+			Weapon_Switch( gun );
+		}
+
+		return;
+	}
+
 	if ( IsDifficulty( CTFBot::EASY ) )
 	{
 		// easy bots always use their primary weapon if they have one
@@ -5388,11 +5313,7 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 	if ( !threat || !threat->WasEverVisible() || threat->GetTimeSinceLastSeen() > 5.0f )
 	{
 		// no threat - go back to primary weapon so it has a chance to reload
-		if ( gun )
-		{
-			Weapon_Switch( gun );
-		}
-
+		SwitchToGun( this, gun );
 		return;
 	}
 
@@ -5402,15 +5323,19 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 		primary = NULL;
 	}
 
-	if ( GetAmmoCount( TF_WPN_TYPE_SECONDARY ) <= 0 )
+	if ( GetAmmoCount( TF_AMMO_SECONDARY ) <= 0 )
 	{
 		secondary = NULL;
+	}
+
+	if ( gun && gun != melee && !gun->IsEnergyWeapon() && !gun->HasPrimaryAmmo() )
+	{
+		gun = ( secondary && secondary != gun ) ? secondary : melee;
 	}
 
 	// modify our gun choice based on threat situation (range, etc)
 	switch( GetPlayerClass()->GetClassIndex() )
 	{
-	case TF_CLASS_DEMOMAN:
 	case TF_CLASS_HEAVYWEAPONS:
 	case TF_CLASS_SPY:
 	case TF_CLASS_MEDIC:
@@ -5433,7 +5358,7 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 	case TF_CLASS_SOLDIER:
 		{
 			// if we've emptied our rocket launcher clip and are fighting a nearby threat, switch to our secondary if it is ready to fire
-			if ( gun && !gun->Clip1() )
+			if ( gun && !gun->Clip1() && !gun->AutoFiresFullClip() )
 			{
 				if ( secondary && secondary->Clip1() )
 				{
@@ -5464,7 +5389,7 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 			}
 
 			// keep flamethrower out to reflect projectiles
-			if ( threat->GetEntity() && threat->GetEntity()->IsPlayer() )
+			if ( primary && threat->GetEntity() && threat->GetEntity()->IsPlayer() )
 			{
 				CTFPlayer *enemy = ToTFPlayer( threat->GetEntity() );
 
@@ -5477,10 +5402,7 @@ void CTFBot::EquipBestWeaponForThreat( const CKnownEntity *threat )
 		break;
 	}
 
-	if ( gun )
-	{
-		Weapon_Switch( gun );
-	}
+	SwitchToGun( this, gun );
 }
 
 
@@ -5639,6 +5561,7 @@ bool CTFBot::IsContinuousFireWeapon( CTFWeaponBase *weapon ) const
 		case TF_WEAPON_ROCKETLAUNCHER:
 		case TF_WEAPON_ROCKETLAUNCHER_DIRECTHIT:
 		case TF_WEAPON_GRENADELAUNCHER:
+		case TF_WEAPON_CANNON:
 		case TF_WEAPON_PIPEBOMBLAUNCHER:
 		case TF_WEAPON_PISTOL:
 		case TF_WEAPON_PISTOL_SCOUT:
@@ -5671,6 +5594,7 @@ bool CTFBot::IsExplosiveProjectileWeapon( CTFWeaponBase *weapon ) const
 		case TF_WEAPON_ROCKETLAUNCHER:
 		case TF_WEAPON_ROCKETLAUNCHER_DIRECTHIT:
 		case TF_WEAPON_GRENADELAUNCHER:
+		case TF_WEAPON_CANNON:
 		case TF_WEAPON_PIPEBOMBLAUNCHER:
 		case TF_WEAPON_JAR:
 			return true;
@@ -5690,13 +5614,14 @@ bool CTFBot::IsBarrageAndReloadWeapon( CTFWeaponBase *weapon ) const
 		weapon = m_Shared.GetActiveTFWeapon();
 	}
 
-	if ( weapon ) 
+	if ( weapon && !weapon->AutoFiresFullClip() )
 	{
 		switch ( weapon->GetWeaponID() )
 		{
 		case TF_WEAPON_ROCKETLAUNCHER:
 		case TF_WEAPON_ROCKETLAUNCHER_DIRECTHIT:
 		case TF_WEAPON_GRENADELAUNCHER:
+		case TF_WEAPON_CANNON:
 		case TF_WEAPON_PIPEBOMBLAUNCHER:
 		case TF_WEAPON_SCATTERGUN:
 			return true;
@@ -6169,7 +6094,7 @@ bool CTFBot::ShouldFireCompressionBlast( void )
 		}
 	}
 
-	bool shouldPushPlayers = !TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() != TF_TEAM_PVE_DEFENDERS;
+	bool shouldPushPlayers = !TFGameRules()->IsMannVsMachineMode() || GetTeamNumber() == TF_TEAM_PVE_DEFENDERS;
 
 	if ( shouldPushPlayers )
 	{
@@ -6308,10 +6233,6 @@ bool CTFBot::FindSplashTarget( CBaseEntity *target, float maxSplashRadius, Vecto
 			{
 				// yes, found a corner-sticky target
 				*splashTarget = trace.endpos;
-
-				NDebugOverlay::Line( target->WorldSpaceCenter(), trace.endpos, 255, 0, 0, true, 60.0f );
-				NDebugOverlay::Cross3D( trace.endpos, 5.0f, 255, 255, 0, true, 60.0f );
-
 				return true;
 			}
 		}
@@ -7673,7 +7594,7 @@ void CTFBot::AddItem( const char* pszItemName, const CEconItemView* pItemData )
 		if ( IsWearableSlot( iSlot ) )
 		{
 			// Remove any wearable that has a conflicting equip_region
-			for ( int wbl = 0; wbl < GetNumWearables(); wbl++ )
+			for ( int wbl = GetNumWearables() - 1; wbl >= 0; wbl-- )
 			{
 				CEconWearable *pWearable = GetWearable( wbl );
 				if ( !pWearable )
@@ -7694,11 +7615,16 @@ void CTFBot::AddItem( const char* pszItemName, const CEconItemView* pItemData )
 		else
 		{
 			CBaseEntity	*pEntity = GetEntityForLoadoutSlot( iSlot );
-			if ( pEntity )
+			CBaseCombatWeapon *pWpn = dynamic_cast< CBaseCombatWeapon * >( pEntity );
+			CEconWearable *pOldWearable = dynamic_cast< CEconWearable * >( pEntity );
+			if ( pWpn )
 			{
-				CBaseCombatWeapon *pWpn = dynamic_cast< CBaseCombatWeapon * >( pEntity );
 				Weapon_Detach( pWpn );
-				UTIL_Remove( pEntity );
+				UTIL_Remove( pWpn );
+			}
+			else if ( pOldWearable )
+			{
+				RemoveWearable( pOldWearable );
 			}
 		}
 
@@ -7905,7 +7831,7 @@ float CTFBot::GetChatMessageChance( void ) const
 				continue;
 
 			// Exclude MvM robots
-			if ( pBot->GetTeamNumber() == TF_TEAM_PVE_INVADERS )
+			if ( TFGameRules()->IsMannVsMachineMode() && pBot->GetTeamNumber() == TF_TEAM_PVE_INVADERS )
 				continue;
 
 			++nBots;
@@ -8236,14 +8162,13 @@ void CTFBot::UpdateEmotions()
                 continue;
 
             // Am I dominating this player?
-            if ( pPlayer->m_Shared.IsPlayerDominated( this->entindex() ) )
+            if ( m_Shared.IsPlayerDominated( pPlayer->entindex() ) )
             {
                 bDominatingSomeone = true;
-                break;
             }
 
             // Is this player dominating me?
-	    	if ( this->m_Shared.IsPlayerDominated( pPlayer->entindex() ) )
+			if ( m_Shared.IsPlayerDominatingMe( pPlayer->entindex() ) )
 		    {
 		    	bIsBeingDominated = true;
 		    }
@@ -8264,12 +8189,6 @@ void CTFBot::UpdateEmotions()
     	// 100% cockiness forces anger down hard
 	    if ( m_flCockiness >= 1.0f )
 	    	m_flAnger = Max( 0.0f, m_flAnger - 0.50f );
-    }
-
-    static float s_flLastHealThink = 0.0f;
-    if ( IsAlive() && gpGlobals->curtime - s_flLastHealThink >= 0.5f )
-    {
-        s_flLastHealThink = gpGlobals->curtime;
 
         bool bHealed = false;
         for ( int i = 0; i < m_Shared.GetNumHealers(); ++i )
@@ -8283,7 +8202,7 @@ void CTFBot::UpdateEmotions()
 
         if ( bHealed )
         {
-            m_flCockiness = Min( 1.0f, m_flCockiness + 0.01f );
+            m_flCockiness = Min( 1.0f, m_flCockiness + 0.02f );
         }
     }
 
@@ -8300,6 +8219,7 @@ void CTFBot::UpdateEmotions()
 
 			// Make our bot leave
     		engine->ServerCommand( UTIL_VarArgs( "kickid %d\n", GetUserID() ) );
+			m_rageQuitDelayTimer.Start( 3.0f );
     	}
 	    return;
     }

@@ -32,6 +32,8 @@ private:
 	CHandle< CTFPlayer > m_hSupportTarget;
 	bool m_bSeekingMedic;
 	CountdownTimer m_medicHealTimer;
+	int m_lastHealth;
+	CountdownTimer m_approachTimer;
 };
 
 #endif // TF_BOT_GET_HEALTH_H
