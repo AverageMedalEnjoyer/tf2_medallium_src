@@ -6,13 +6,14 @@
 #ifndef TF_BOT_ENGINEER_BUILD_DISPENSER_H
 #define TF_BOT_ENGINEER_BUILD_DISPENSER_H
 
+class CObjectSentrygun;
+
 
 class CTFBotEngineerBuildDispenser : public Action< CTFBot >
 {
 public:
 	virtual ActionResult< CTFBot >	OnStart( CTFBot *me, Action< CTFBot > *priorAction );
 	virtual ActionResult< CTFBot >	Update( CTFBot *me, float interval );
-	virtual void					OnEnd( CTFBot *me, Action< CTFBot > *nextAction );
 
 	virtual ActionResult< CTFBot >	OnResume( CTFBot *me, Action< CTFBot > *interruptingAction );
 
@@ -22,9 +23,15 @@ private:
 	CountdownTimer m_searchTimer;
 	CountdownTimer m_getAmmoTimer;
 	CountdownTimer m_repathTimer;
+	CountdownTimer m_placeTimer;
+	CountdownTimer m_giveUpTimer;
 
-	int m_placementTriesLeft;
 	PathFollower m_path;
+
+	bool m_hasBuildSpot;
+	Vector m_buildSpot;
+
+	bool SelectBuildSpot( CTFBot *me, CObjectSentrygun *mySentry );
 };
 
 

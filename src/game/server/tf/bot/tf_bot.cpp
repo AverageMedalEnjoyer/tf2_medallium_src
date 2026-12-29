@@ -38,6 +38,7 @@
 #include "player_vs_environment/tf_population_manager.h"
 
 #include "bot/behavior/tf_bot_behavior.h"
+#include "bot/behavior/engineer/tf_bot_engineer_building.h"
 #include "bot/map_entities/tf_bot_generator.h"
 #include "bot/map_entities/tf_bot_hint_entity.h"
 
@@ -88,6 +89,9 @@ ConVar tf_bot_chat_allow_typo( "tf_bot_chat_allow_typo", "0", FCVAR_REPLICATED |
 
 ConVar tf_bot_debug_blastjump_spots( "tf_bot_debug_blastjump_spots", "0", FCVAR_CHEAT, "Draw all generated blast jump spots and their valid arc directions" );
 ConVar tf_bot_blastjump_gen_per_frame( "tf_bot_blastjump_gen_per_frame", "200", FCVAR_CHEAT, "How many random nav points to test per frame while generating" );
+
+ConVar tf_bot_engineer_use_build_spots( "tf_bot_engineer_use_build_spots", "1", FCVAR_CHEAT, "If set, Engineer bots pick where to put their Sentry from the generated engineer build spots" );
+ConVar tf_bot_debug_engineer_build_spots( "tf_bot_debug_engineer_build_spots", "0", FCVAR_CHEAT, "Draw all generated engineer build spots" );
 
 extern ConVar tf_bot_sniper_spot_max_count;
 extern ConVar tf_bot_fire_weapon_min_time;
@@ -393,6 +397,412 @@ const BlastJumpSpot_t *FindNearestUsableBlastJumpSpot( CTFBot *me, float maxRang
 		best = &s;
 	}
 	return best;
+}
+
+// ----------------------------------------------------------------------
+
+struct EngineerBuildSpot_t
+{
+	Vector m_origin;
+	CHandle< CTFBot > m_hClaimer;
+};
+
+static CUtlVector< EngineerBuildSpot_t >	s_engineerBuildSpots;
+static bool									s_engineerBuildSpotsReady = false;
+
+static const float kEngineerSpotSeparation	= 70.0f;
+static const int   kEngineerSpotMaxCount	= 5000;
+
+// ----------------------------------------------------------------------
+static bool IsTooCloseToEngineerBuildSpot( const Vector &pos )
+{
+	for ( int i = 0; i < s_engineerBuildSpots.Count(); ++i )
+	{
+		if ( ( pos - s_engineerBuildSpots[i].m_origin ).IsLengthLessThan( kEngineerSpotSeparation ) )
+			return true;
+	}
+	return false;
+}
+
+// ----------------------------------------------------------------------
+static bool IsInsideCaptureArea( const Vector &pos )
+{
+	for ( int i = 0; i < ITriggerAreaCaptureAutoList::AutoList().Count(); ++i )
+	{
+		CTriggerAreaCapture *trigger = static_cast< CTriggerAreaCapture * >( ITriggerAreaCaptureAutoList::AutoList()[i] );
+
+		Extent extent;
+		extent.Init( trigger );
+		if ( extent.Contains( pos ) )
+			return true;
+	}
+	return false;
+}
+
+// ----------------------------------------------------------------------
+static void UpdateEngineerBuildSpotGeneration()
+{
+	static char s_mapName[ MAX_PATH ] = "";
+	static int s_areaCount = 0;
+	static int s_nextArea = 0;
+	static int s_lastFrame = -1;
+
+	if ( !tf_bot_engineer_use_build_spots.GetBool() && !tf_bot_debug_engineer_build_spots.GetBool() )
+		return;
+
+	if ( s_lastFrame == gpGlobals->framecount )
+		return;
+
+	s_lastFrame = gpGlobals->framecount;
+
+	const char *mapName = STRING( gpGlobals->mapname );
+	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_areaCount != TheNavAreas.Count() )
+	{
+		Q_strncpy( s_mapName, mapName, sizeof( s_mapName ) );
+		s_areaCount = TheNavAreas.Count();
+		s_nextArea = 0;
+		s_engineerBuildSpots.RemoveAll();
+		s_engineerBuildSpotsReady = false;
+	}
+
+	if ( s_engineerBuildSpotsReady )
+		return;
+
+	const int areasPerFrame = 25;
+	for ( int n = 0; n < areasPerFrame && s_nextArea < TheNavAreas.Count(); ++n, ++s_nextArea )
+	{
+		CTFNavArea *area = (CTFNavArea *)TheNavAreas[ s_nextArea ];
+
+		if ( area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED ) || area->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE ) )
+			continue;
+
+		const float minAreaSize = 40.0f;
+		if ( area->GetSizeX() < minAreaSize || area->GetSizeY() < minAreaSize )
+			continue;
+
+		const int maxSamples = 8;
+		const int samples = clamp( (int)( area->GetSizeX() * area->GetSizeY() / ( kEngineerSpotSeparation * kEngineerSpotSeparation ) ), 1, maxSamples );
+
+		for ( int s = 0; s < samples && s_engineerBuildSpots.Count() < kEngineerSpotMaxCount; ++s )
+		{
+			const Vector origin = ( s == 0 ) ? area->GetCenter() : area->GetRandomPoint();
+
+			if ( IsTooCloseToEngineerBuildSpot( origin ) )
+				continue;
+
+			if ( UTIL_PointContents( origin ) & MASK_WATER )
+				continue;
+
+			if ( IsInsideCaptureArea( origin + Vector( 0, 0, HalfHumanHeight ) ) )
+				continue;
+
+			const Vector mins( -24.0f, -24.0f, 4.0f );
+			const Vector maxs( 24.0f, 24.0f, 70.0f );
+			trace_t tr;
+			UTIL_TraceHull( origin, origin, mins, maxs, MASK_PLAYERSOLID_BRUSHONLY, NULL, COLLISION_GROUP_NONE, &tr );
+			if ( tr.startsolid || tr.DidHit() )
+				continue;
+
+			EngineerBuildSpot_t &spot = s_engineerBuildSpots[ s_engineerBuildSpots.AddToTail() ];
+			spot.m_origin = origin;
+			spot.m_hClaimer = NULL;
+		}
+	}
+
+	if ( s_nextArea >= TheNavAreas.Count() )
+	{
+		s_engineerBuildSpotsReady = true;
+		DevMsg( "TFBot: Generated %d engineer build spots\n", s_engineerBuildSpots.Count() );
+	}
+}
+
+// ----------------------------------------------------------------------
+void ClaimEngineerBuildSpot( CTFBot *claimer, const Vector &origin )
+{
+	ReleaseEngineerBuildSpotClaims( claimer );
+
+	EngineerBuildSpot_t *closest = NULL;
+	float closestRange = 150.0f;
+
+	for ( int i = 0; i < s_engineerBuildSpots.Count(); ++i )
+	{
+		const float range = ( s_engineerBuildSpots[i].m_origin - origin ).Length();
+		if ( range < closestRange )
+		{
+			closestRange = range;
+			closest = &s_engineerBuildSpots[i];
+		}
+	}
+
+	if ( closest )
+		closest->m_hClaimer = claimer;
+}
+
+// ----------------------------------------------------------------------
+void ReleaseEngineerBuildSpotClaims( CTFBot *claimer )
+{
+	for ( int i = 0; i < s_engineerBuildSpots.Count(); ++i )
+	{
+		if ( s_engineerBuildSpots[i].m_hClaimer == claimer )
+			s_engineerBuildSpots[i].m_hClaimer = NULL;
+	}
+}
+
+// ----------------------------------------------------------------------
+static CTFBot *GetEngineerBuildSpotOwner( const EngineerBuildSpot_t &spot )
+{
+	CTFBot *claimer = spot.m_hClaimer;
+	if ( claimer && claimer->IsAlive() && claimer->IsPlayerClass( TF_CLASS_ENGINEER ) )
+		return claimer;
+
+	return NULL;
+}
+
+// ----------------------------------------------------------------------
+static void DrawEngineerBuildSpots()
+{
+	const float drawInterval = 0.2f;
+	const float drawDuration = 0.35f;
+	const float maxDrawRange = 1500.0f;
+
+	static float s_lastDrawTime = 0.0f;
+	if ( gpGlobals->curtime >= s_lastDrawTime && gpGlobals->curtime < s_lastDrawTime + drawInterval )
+		return;
+
+	s_lastDrawTime = gpGlobals->curtime;
+
+	CBasePlayer *viewer = UTIL_GetListenServerHost();
+	if ( !viewer )
+		return;
+
+	for ( int i = 0; i < s_engineerBuildSpots.Count(); ++i )
+	{
+		const EngineerBuildSpot_t &spot = s_engineerBuildSpots[i];
+
+		if ( ( spot.m_origin - viewer->GetAbsOrigin() ).IsLengthGreaterThan( maxDrawRange ) )
+			continue;
+
+		char label[ 64 ];
+		CTFBot *owner = GetEngineerBuildSpotOwner( spot );
+		if ( owner )
+		{
+			NDebugOverlay::Sphere( spot.m_origin, 16.0f, 0, 255, 40, true, drawDuration );
+			Q_snprintf( label, sizeof( label ), "ENG %d [CLAIMED %s]", i, owner->GetPlayerName() );
+		}
+		else
+		{
+			NDebugOverlay::Sphere( spot.m_origin, 14.0f, 255, 140, 0, true, drawDuration );
+			Q_snprintf( label, sizeof( label ), "ENG %d", i );
+		}
+
+		NDebugOverlay::Text( spot.m_origin + Vector( 0, 0, 24.0f ), label, false, drawDuration );
+	}
+}
+
+// ----------------------------------------------------------------------
+bool FindNearestUsableEngineerBuildSpot( CTFBot *me, const Vector &objective, Vector *spotOut )
+{
+	if ( !s_engineerBuildSpotsReady )
+		return false;
+
+	const float maxObjectiveRange	= 3500.0f;
+	const float goodRangeMin		= 350.0f;
+	const float goodRangeMax		= 1000.0f;
+	const float goodRangeIdeal		= 650.0f;
+	const float lastSpotRange		= 150.0f;
+	const float sentrySeparation	= 250.0f;
+
+	const int myTeam = me->GetTeamNumber();
+	float objectiveIncursion = -1.0f;
+	if ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP )
+	{
+		CTFNavArea *objectiveArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( objective, false, 500.0f, true );
+		if ( objectiveArea )
+			objectiveIncursion = objectiveArea->GetIncursionDistance( myTeam );
+	}
+
+	CUtlVector< CBaseObject * > sentryVector;
+	for ( int i = 0; i < IBaseObjectAutoList::AutoList().Count(); ++i )
+	{
+		CBaseObject *obj = static_cast< CBaseObject * >( IBaseObjectAutoList::AutoList()[i] );
+		if ( obj->GetType() == OBJ_SENTRYGUN && !obj->IsPlacing() )
+			sentryVector.AddToTail( obj );
+	}
+
+	const EngineerBuildSpot_t *goodSpot = NULL;
+	const EngineerBuildSpot_t *anySpot = NULL;
+	float goodScore = FLT_MAX;
+	float anyScore = FLT_MAX;
+
+	for ( int i = 0; i < s_engineerBuildSpots.Count(); ++i )
+	{
+		const EngineerBuildSpot_t &spot = s_engineerBuildSpots[i];
+
+		const float objectiveRange = ( spot.m_origin - objective ).Length();
+		if ( objectiveRange > maxObjectiveRange )
+			continue;
+
+		if ( !me->m_lastEngineerBuildSpot.IsZero() && ( spot.m_origin - me->m_lastEngineerBuildSpot ).IsLengthLessThan( lastSpotRange ) )
+			continue;
+
+		CTFBot *owner = GetEngineerBuildSpotOwner( spot );
+		if ( owner && owner != me )
+			continue;
+
+		bool isTaken = false;
+		for ( int s = 0; s < sentryVector.Count() && !isTaken; ++s )
+		{
+			isTaken = ( spot.m_origin - sentryVector[s]->GetAbsOrigin() ).IsLengthLessThan( sentrySeparation );
+		}
+		if ( isTaken )
+			continue;
+
+		const float myRangeSq = ( spot.m_origin - me->GetAbsOrigin() ).LengthSqr();
+
+		float score = objectiveRange * objectiveRange + 0.15f * myRangeSq;
+		if ( score < anyScore && IsBuildingSpaceClear( me, OBJ_SENTRYGUN, spot.m_origin ) )
+		{
+			anyScore = score;
+			anySpot = &spot;
+		}
+
+		if ( objectiveRange < goodRangeMin || objectiveRange > goodRangeMax )
+			continue;
+
+		const float rangeError = objectiveRange - goodRangeIdeal;
+		score = rangeError * rangeError + 0.02f * myRangeSq;
+		if ( score >= goodScore )
+			continue;
+
+		if ( !IsBuildingSpaceClear( me, OBJ_SENTRYGUN, spot.m_origin ) )
+			continue;
+
+		if ( objectiveIncursion >= 0.0f )
+		{
+			CTFNavArea *spotArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( spot.m_origin, false, 120.0f, true );
+			if ( !spotArea )
+				continue;
+
+			const float tooFarForward = 300.0f;
+			const float spotIncursion = spotArea->GetIncursionDistance( myTeam );
+			if ( spotIncursion < 0.0f || spotIncursion > objectiveIncursion + tooFarForward )
+				continue;
+		}
+
+		const float sentryEyeHeight = 60.0f;
+		const float targetHeight = 70.0f;
+		if ( !me->IsLineOfFireClear( spot.m_origin + Vector( 0, 0, sentryEyeHeight ), objective + Vector( 0, 0, targetHeight ) ) )
+			continue;
+
+		goodScore = score;
+		goodSpot = &spot;
+	}
+
+	const EngineerBuildSpot_t *bestSpot = goodSpot ? goodSpot : anySpot;
+	if ( !bestSpot )
+		return false;
+
+	*spotOut = bestSpot->m_origin;
+	return true;
+}
+
+// ----------------------------------------------------------------------
+Vector GetBestEngineerObjectiveOrigin( CTFBot *me )
+{
+	const int myTeam = me->GetTeamNumber();
+
+	if ( TFGameRules()->GetGameType() == TF_GAMETYPE_ESCORT )
+	{
+		CTeamTrainWatcher *trainWatcher = ( myTeam == TF_TEAM_BLUE )
+			? TFGameRules()->GetPayloadToPush( myTeam )
+			: TFGameRules()->GetPayloadToBlock( myTeam );
+
+		if ( trainWatcher )
+			return trainWatcher->GetNextCheckpointPosition();
+	}
+
+	CCaptureZone *zone = me->GetFlagCaptureZone();
+	if ( zone )
+		return zone->WorldSpaceCenter();
+
+	CTeamControlPointMaster *master = g_hControlPointMasters.Count() ? g_hControlPointMasters[0].Get() : NULL;
+	if ( !master )
+		return me->GetAbsOrigin();
+
+	CUtlVector< CTeamControlPoint * > pointVector;
+	for ( int i = 0; i < master->GetNumPoints(); ++i )
+	{
+		CTeamControlPoint *point = master->GetControlPoint( i );
+		if ( point && master->IsInRound( point ) )
+			pointVector.AddToTail( point );
+	}
+
+	CTeamControlPoint *myPoint = me->GetMyControlPoint();
+
+	if ( TFGameRules()->IsAttackDefenseMode() )
+	{
+		if ( myPoint && pointVector.HasElement( myPoint ) )
+			return myPoint->GetAbsOrigin();
+
+		for ( int i = 0; i < pointVector.Count(); ++i )
+		{
+			if ( pointVector[i]->GetOwner() != TF_TEAM_BLUE )
+				return pointVector[i]->GetAbsOrigin();
+		}
+	}
+
+	const int enemyTeam = ( myTeam == TF_TEAM_BLUE ) ? TF_TEAM_RED : TF_TEAM_BLUE;
+	CTeamControlPoint *ourFrontPoint = NULL;
+	CTeamControlPoint *enemyFrontPoint = NULL;
+	float closestRange = FLT_MAX;
+
+	for ( int i = 0; i < pointVector.Count(); ++i )
+	{
+		if ( pointVector[i]->GetOwner() != myTeam )
+			continue;
+
+		for ( int j = 0; j < pointVector.Count(); ++j )
+		{
+			if ( pointVector[j]->GetOwner() != enemyTeam )
+				continue;
+
+			const float range = ( pointVector[i]->GetAbsOrigin() - pointVector[j]->GetAbsOrigin() ).Length();
+			if ( range < closestRange )
+			{
+				closestRange = range;
+				ourFrontPoint = pointVector[i];
+				enemyFrontPoint = pointVector[j];
+			}
+		}
+	}
+
+	Vector front = me->GetAbsOrigin();
+	if ( ourFrontPoint )
+		front = ( ourFrontPoint->GetAbsOrigin() + enemyFrontPoint->GetAbsOrigin() ) / 2.0f;
+
+	CTeamControlPoint *neutralPoint = NULL;
+	closestRange = FLT_MAX;
+
+	for ( int i = 0; i < pointVector.Count(); ++i )
+	{
+		if ( pointVector[i]->GetOwner() != TEAM_UNASSIGNED )
+			continue;
+
+		const float range = ( pointVector[i]->GetAbsOrigin() - front ).Length();
+		if ( range < closestRange )
+		{
+			closestRange = range;
+			neutralPoint = pointVector[i];
+		}
+	}
+
+	if ( neutralPoint )
+		return neutralPoint->GetAbsOrigin();
+
+	if ( ourFrontPoint )
+		return ourFrontPoint->GetAbsOrigin();
+
+	return myPoint ? myPoint->GetAbsOrigin() : me->GetAbsOrigin();
 }
 
 //-----------------------------------------------------------------------------
@@ -1852,6 +2262,7 @@ CTFBot::CTFBot()
 	m_didReselectClass = false;
 	m_enemySentry = NULL;
 	m_spotWhereEnemySentryLastInjuredMe = vec3_origin;
+	m_lastEngineerBuildSpot = vec3_origin;
 	m_isLookingAroundForEnemies = true;
 	m_behaviorFlags = 0;
 	m_attentionFocusEntity = NULL;
@@ -2035,6 +2446,11 @@ void CTFBot::PhysicsSimulate( void )
 
     if ( tf_bot_debug_blastjump_spots.GetBool() )
 	    DrawBlastJumpSpots();
+
+	UpdateEngineerBuildSpotGeneration();
+
+	if ( tf_bot_debug_engineer_build_spots.GetBool() )
+		DrawEngineerBuildSpots();
 
     if ( IsAlive() )
 	{

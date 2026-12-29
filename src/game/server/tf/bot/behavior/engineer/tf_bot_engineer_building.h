@@ -6,14 +6,35 @@
 #ifndef TF_BOT_ENGINEER_BUILDING_H
 #define TF_BOT_ENGINEER_BUILDING_H
 
+class CBaseObject;
+class CObjectSentrygun;
 class CTFBotHintSentrygun;
+class CTFWeaponBuilder;
 
 
+//---------------------------------------------------------------------------------------------
+
+const float EngineerBlueprintRange = 75.0f;
+
+bool IsEngineerInDanger( CTFBot *me );
+bool IsSentryInTrouble( CObjectSentrygun *sentry );
+bool IsBuildingDamaged( CBaseObject *building );
+
+bool DropToGround( Vector *pos );
+bool IsBuildingSpaceClear( CTFBot *me, int objectType, const Vector &ground );
+
+bool IsInBlueprintRange( CTFBot *me, const Vector &spot );
+
+CTFWeaponBuilder *HoldBlueprintOver( CTFBot *me, int objectType, int objectMode, const Vector &spot );
+
+
+//---------------------------------------------------------------------------------------------
 class CTFBotEngineerBuilding : public Action< CTFBot >
 {
 public:
 	CTFBotEngineerBuilding( void );
 	CTFBotEngineerBuilding( CTFBotHintSentrygun *sentryBuildHint );
+	CTFBotEngineerBuilding( const Vector &sentryBuildSpot );
 
 	virtual ActionResult< CTFBot >	OnStart( CTFBot *me, Action< CTFBot > *priorAction );
 	virtual ActionResult< CTFBot >	Update( CTFBot *me, float interval );
@@ -27,12 +48,9 @@ public:
 	virtual const char *GetName( void ) const	{ return "EngineerBuilding"; };
 
 private:
-	CountdownTimer m_searchTimer;
 	CountdownTimer m_getAmmoTimer;
 	CountdownTimer m_repathTimer;
-	CountdownTimer m_buildTeleporterExitTimer;
-
-	int m_sentryTriesLeft;
+	CountdownTimer m_walkBehindTimer;
 
 	CountdownTimer m_dispenserRetryTimer;
 	CountdownTimer m_teleportExitRetryTimer;
@@ -41,23 +59,22 @@ private:
 
 	CHandle< CTFBotHintSentrygun > m_sentryBuildHint;
 
-	bool m_hasBuiltSentry;
-
-	enum NearbyMetalType
-	{
-		NEARBY_METAL_UNKNOWN,
-		NEARBY_METAL_NONE,
-		NEARBY_METAL_EXISTS
-	};
-
-	NearbyMetalType m_nearbyMetalStatus;
+	bool m_hasPreciseSentrySpot;
+	Vector m_sentrySpot;
+	float m_sentryYaw;
+	int m_sentryTriesLeft;
 
 	CountdownTimer m_territoryRangeTimer;
 	bool m_isSentryOutOfPosition;
 	bool CheckIfSentryIsOutOfPosition( CTFBot *me ) const;
 
+	CHandle< CBaseObject > m_workTarget;
+	bool m_wasInCombat;
+
 	void UpgradeAndMaintainBuildings( CTFBot *me );
-	bool IsMetalSourceNearby( CTFBot *me ) const;
+	CBaseObject *SelectWorkTarget( CTFBot *me ) const;
+	void WorkOnBuilding( CTFBot *me, CObjectSentrygun *mySentry, CBaseObject *target );
+	void GuardNest( CTFBot *me, CObjectSentrygun *mySentry );
 };
 
 

@@ -12,6 +12,8 @@
 #include "tf_gamerules.h"
 #include "tf_weapon_builder.h"
 #include "team_train_watcher.h"
+#include "func_no_build.h"
+#include "func_respawnroom.h"
 #include "bot/tf_bot.h"
 #include "bot/behavior/engineer/tf_bot_engineer_building.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
@@ -35,9 +37,215 @@ const int MaxPlacementAttempts = 5;
 
 
 //---------------------------------------------------------------------------------------------
+bool IsEngineerInDanger( CTFBot *me )
+{
+	return me->GetHealth() < 80 && me->GetTimeSinceLastInjury() < 3.0f;
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool IsSentryInTrouble( CObjectSentrygun *sentry )
+{
+	if ( sentry->HasSapper() || sentry->IsPlasmaDisabled() )
+		return true;
+
+	return !sentry->IsBuilding() && sentry->GetHealth() < sentry->GetMaxHealth() * 0.5f;
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool IsBuildingDamaged( CBaseObject *building )
+{
+	// must round like CBaseObject::Command_Repair(), or we never stop repairing
+	return RoundFloatToInt( building->GetHealth() ) < building->GetMaxHealth();
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool DropToGround( Vector *pos )
+{
+	return TheNavMesh->GetSimpleGroundHeight( *pos + Vector( 0, 0, HalfHumanHeight ), &pos->z );
+}
+
+
+//---------------------------------------------------------------------------------------------
+// Keep in sync with CBaseObject::IsPlacementPosValid()
+bool IsBuildingSpaceClear( CTFBot *me, int objectType, const Vector &ground )
+{
+	float halfWidth = 24.0f;
+	float height = 66.0f;
+	if ( objectType == OBJ_DISPENSER )
+	{
+		height = 55.0f;
+	}
+	else if ( objectType == OBJ_TELEPORTER )
+	{
+		halfWidth = 28.0f;
+		height = 12.0f;
+	}
+
+	const Vector middle = ground + Vector( 0, 0, height / 2.0f );
+	if ( PointInRespawnRoom( NULL, middle ) ||
+		 PointInNoBuild( ground, objectType, me->GetTeamNumber() ) ||
+		 PointInNoBuild( middle, objectType, me->GetTeamNumber() ) )
+	{
+		return false;
+	}
+
+	const float placementError = 6.0f;
+	const Vector mins( -halfWidth - placementError, -halfWidth - placementError, 0.0f );
+	const Vector maxs( halfWidth + placementError, halfWidth + placementError, 0.0f );
+
+	trace_t tr;
+	UTIL_TraceHull( ground + Vector( 0, 0, StepHeight ), ground - Vector( 0, 0, TF_OBJ_GROUND_CLEARANCE ), mins, maxs, MASK_PLAYERSOLID_BRUSHONLY, me, COLLISION_GROUP_PLAYER_MOVEMENT, &tr );
+	if ( tr.startsolid || !tr.DidHit() )
+		return false;
+
+	const Vector bottom = tr.endpos + Vector( 0, 0, 1.0f );
+	UTIL_TraceHull( bottom, bottom, mins, maxs + Vector( 0, 0, height ), MASK_PLAYERSOLID, me, COLLISION_GROUP_PLAYER, &tr );
+	if ( tr.startsolid || tr.DidHit() )
+		return false;
+
+	const float minFloorNormal = 0.65f;
+	for( int i=0; i<4; ++i )
+	{
+		const Vector corner = bottom + Vector( ( i & 1 ) ? halfWidth : -halfWidth, ( i & 2 ) ? halfWidth : -halfWidth, 1.0f );
+		UTIL_TraceLine( corner, corner - Vector( 0, 0, TF_OBJ_GROUND_CLEARANCE ), MASK_PLAYERSOLID_BRUSHONLY, me, COLLISION_GROUP_PLAYER_MOVEMENT, &tr );
+
+		if ( tr.startsolid || !tr.DidHit() || tr.plane.normal.z < minFloorNormal )
+			return false;
+	}
+
+	return true;
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool IsInBlueprintRange( CTFBot *me, const Vector &spot )
+{
+	const float tolerance = 35.0f;
+	const Vector toSpot = spot - me->GetAbsOrigin();
+
+	if ( fabs( toSpot.z ) > HalfHumanHeight || toSpot.AsVector2D().IsLengthGreaterThan( EngineerBlueprintRange + tolerance ) )
+		return false;
+
+	return me->IsLineOfFireClear( spot + Vector( 0, 0, 10.0f ) );
+}
+
+
+//---------------------------------------------------------------------------------------------
+CTFWeaponBuilder *HoldBlueprintOver( CTFBot *me, int objectType, int objectMode, const Vector &spot )
+{
+	CTFWeaponBuilder *toolbox = dynamic_cast< CTFWeaponBuilder * >( me->GetActiveTFWeapon() );
+	if ( !toolbox || toolbox->GetType() != objectType || (int)toolbox->m_iObjectMode != objectMode || toolbox->m_hObjectBeingBuilt == NULL )
+	{
+		me->StartBuildingObjectOfType( objectType, objectMode );
+		return NULL;
+	}
+
+	Vector toSpot = spot - me->GetAbsOrigin();
+	toSpot.z = 0.0f;
+	const float range = toSpot.NormalizeInPlace();
+
+	if ( range > 20.0f )
+	{
+		me->GetBodyInterface()->AimHeadTowards( spot, IBody::CRITICAL, 1.0f, NULL, "Lining up a blueprint" );
+
+		const float aimTolerance = 10.0f;
+		if ( fabs( AngleDiff( UTIL_VecToYaw( toSpot ), me->EyeAngles().y ) ) > aimTolerance )
+			return NULL;
+	}
+
+	const float slideTime = 0.15f;
+	const float rangeError = range - slideTime * DotProduct( me->GetAbsVelocity(), toSpot ) - EngineerBlueprintRange;
+	const float rangeTolerance = 10.0f;
+	if ( fabs( rangeError ) > rangeTolerance )
+	{
+		me->PressCrouchButton();
+
+		if ( me->GetFlags() & FL_DUCKING )
+		{
+			if ( rangeError < 0.0f )
+			{
+				me->PressBackwardButton();
+			}
+			else
+			{
+				me->PressForwardButton();
+			}
+		}
+
+		return NULL;
+	}
+
+	return toolbox;
+}
+
+
+//---------------------------------------------------------------------------------------------
+static float ComputeSentryYaw( CTFBot *me, const Vector &spot )
+{
+	Vector to = GetBestEngineerObjectiveOrigin( me ) - spot;
+
+	if ( to.AsVector2D().IsLengthLessThan( 100.0f ) )
+	{
+		CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( spot, false, 200.0f, true );
+		if ( area )
+		{
+			const CUtlVector< CTFNavArea * > &invasionVector = area->GetEnemyInvasionAreaVector( me->GetTeamNumber() );
+			if ( invasionVector.Count() > 0 )
+			{
+				to = invasionVector[ RandomInt( 0, invasionVector.Count()-1 ) ]->GetCenter() - spot;
+			}
+		}
+	}
+
+	if ( to.AsVector2D().IsLengthLessThan( 1.0f ) )
+		return me->EyeAngles().y;
+
+	return UTIL_VecToYaw( to );
+}
+
+
+//---------------------------------------------------------------------------------------------
+static bool FindSpotBehindSentry( CTFBot *me, CObjectSentrygun *sentry, float minRange, float maxRange, float halfAngle, Vector *spotOut )
+{
+	const Vector sentryOrigin = sentry->GetAbsOrigin();
+	const float rearYaw = UTIL_VecToYaw( -sentry->BodyDirection2D() );
+
+	const int maxTries = 12;
+	for( int i=0; i<maxTries; ++i )
+	{
+		Vector dir;
+		AngleVectors( QAngle( 0, rearYaw + RandomFloat( -halfAngle, halfAngle ), 0 ), &dir );
+
+		Vector spot = sentryOrigin + RandomFloat( minRange, maxRange ) * dir;
+		if ( !DropToGround( &spot ) )
+			continue;
+
+		if ( fabs( spot.z - sentryOrigin.z ) > HumanHeight )
+			continue;
+
+		if ( !TheNavMesh->GetNearestNavArea( spot, false, 80.0f ) )
+			continue;
+
+		if ( !me->IsLineOfFireClear( sentry->WorldSpaceCenter(), spot + Vector( 0, 0, HalfHumanHeight ) ) )
+			continue;
+
+		*spotOut = spot;
+		return true;
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
 CTFBotEngineerBuilding::CTFBotEngineerBuilding( void )
 {
 	m_sentryBuildHint = NULL;
+	m_hasPreciseSentrySpot = false;
+	m_sentrySpot = vec3_origin;
 }
 
 
@@ -45,6 +253,17 @@ CTFBotEngineerBuilding::CTFBotEngineerBuilding( void )
 CTFBotEngineerBuilding::CTFBotEngineerBuilding( CTFBotHintSentrygun *sentryBuildHint )
 {
 	m_sentryBuildHint = sentryBuildHint;
+	m_hasPreciseSentrySpot = false;
+	m_sentrySpot = vec3_origin;
+}
+
+
+//---------------------------------------------------------------------------------------------
+CTFBotEngineerBuilding::CTFBotEngineerBuilding( const Vector &sentryBuildSpot )
+{
+	m_sentryBuildHint = NULL;
+	m_hasPreciseSentrySpot = true;
+	m_sentrySpot = sentryBuildSpot;
 }
 
 
@@ -54,10 +273,20 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::OnStart( CTFBot *me, Action< CTFB
 	m_sentryTriesLeft = MaxPlacementAttempts;
 
 	m_territoryRangeTimer.Invalidate();
-
-	m_hasBuiltSentry = false;
 	m_isSentryOutOfPosition = false;
-	m_nearbyMetalStatus = NEARBY_METAL_UNKNOWN;
+
+	m_workTarget = NULL;
+	m_wasInCombat = false;
+
+	if ( m_hasPreciseSentrySpot )
+	{
+		m_sentryYaw = ComputeSentryYaw( me, m_sentrySpot );
+	}
+	else
+	{
+		m_sentrySpot = me->GetAbsOrigin();
+		m_sentryYaw = 0.0f;
+	}
 
 	return Continue();
 }
@@ -69,10 +298,117 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::OnStart( CTFBot *me, Action< CTFB
 void CTFBotEngineerBuilding::UpgradeAndMaintainBuildings( CTFBot *me )
 {
 	CObjectSentrygun *mySentry = (CObjectSentrygun *)me->GetObjectOfType( OBJ_SENTRYGUN );
-	CObjectDispenser *myDispenser = (CObjectDispenser *)me->GetObjectOfType( OBJ_DISPENSER );
 
 	if ( !mySentry )
 	{
+		return;
+	}
+
+	CBaseObject *target = SelectWorkTarget( me );
+
+	if ( target != m_workTarget )
+	{
+		m_workTarget = target;
+		m_path.Invalidate();
+		m_repathTimer.Invalidate();
+	}
+
+	if ( target )
+	{
+		WorkOnBuilding( me, mySentry, target );
+	}
+	else
+	{
+		GuardNest( me, mySentry );
+	}
+}
+
+
+//---------------------------------------------------------------------------------------------
+CBaseObject *CTFBotEngineerBuilding::SelectWorkTarget( CTFBot *me ) const
+{
+	CObjectSentrygun *mySentry = (CObjectSentrygun *)me->GetObjectOfType( OBJ_SENTRYGUN );
+	CBaseObject *myDispenser = me->GetObjectOfType( OBJ_DISPENSER );
+	CBaseObject *myTeleportExit = me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_EXIT );
+
+	const float maxExitRange = 1000.0f;
+	if ( mySentry && myTeleportExit && ( mySentry->GetAbsOrigin() - myTeleportExit->GetAbsOrigin() ).IsLengthGreaterThan( maxExitRange ) )
+	{
+		myTeleportExit = NULL;
+	}
+
+	CBaseObject *buildings[] = { mySentry, myDispenser, myTeleportExit };
+	int i;
+
+	for( i=0; i<ARRAYSIZE( buildings ); ++i )
+	{
+		if ( buildings[i] && ( buildings[i]->HasSapper() || buildings[i]->IsPlasmaDisabled() ) )
+			return buildings[i];
+	}
+
+	const bool hasMetal = me->GetAmmoCount( TF_AMMO_METAL ) > 0;
+
+	for( i=0; i<ARRAYSIZE( buildings ); ++i )
+	{
+		if ( buildings[i] && ( buildings[i]->IsBuilding() || ( hasMetal && IsBuildingDamaged( buildings[i] ) ) ) )
+			return buildings[i];
+	}
+
+	if ( !hasMetal )
+		return NULL;
+
+	for( i=0; i<ARRAYSIZE( buildings ); ++i )
+	{
+		if ( buildings[i] && buildings[i]->GetUpgradeLevel() < buildings[i]->GetMaxUpgradeLevel() )
+			return buildings[i];
+	}
+
+	if ( mySentry && !mySentry->IsAmmoFull() )
+		return mySentry;
+
+	return NULL;
+}
+
+
+//---------------------------------------------------------------------------------------------
+void CTFBotEngineerBuilding::WorkOnBuilding( CTFBot *me, CObjectSentrygun *mySentry, CBaseObject *target )
+{
+	const float tooFarRange = 75.0f;
+
+	Vector goal = target->GetAbsOrigin();
+	bool isInPosition = me->IsDistanceBetweenLessThan( target, tooFarRange );
+
+	if ( target == mySentry )
+	{
+		const Vector behind = -mySentry->BodyDirection2D();
+
+		Vector rearSpot = goal + 55.0f * behind;
+		if ( DropToGround( &rearSpot ) )
+		{
+			goal = rearSpot;
+		}
+
+		if ( !isInPosition )
+		{
+			m_walkBehindTimer.Start( 2.0f );
+		}
+		else if ( DotProduct( me->GetAbsOrigin() - mySentry->GetAbsOrigin(), behind ) < 0.0f && !m_walkBehindTimer.IsElapsed() )
+		{
+			isInPosition = false;
+		}
+	}
+
+	if ( !isInPosition )
+	{
+		if ( m_repathTimer.IsElapsed() )
+		{
+			m_repathTimer.Start( RandomFloat( 1.0f, 2.0f ) );
+
+			CTFBotPathCost cost( me, FASTEST_ROUTE );
+			m_path.Compute( me, goal, cost );
+		}
+
+		m_path.Update( me );
 		return;
 	}
 
@@ -82,128 +418,59 @@ void CTFBotEngineerBuilding::UpgradeAndMaintainBuildings( CTFBot *me )
 		me->Weapon_Switch( wrench );
 	}
 
-	const float tooFarRange = 75.0f;
+	me->StopLookingAroundForEnemies();
+	me->GetBodyInterface()->AimHeadTowards( target->WorldSpaceCenter(), IBody::CRITICAL, 1.0f, NULL, "Work on my buildings" );
 
-	if ( !myDispenser )
-	{
-		// just work on our sentry
-		float rangeToSentry = me->GetDistanceBetween( mySentry );
-
-		if ( rangeToSentry < 1.2f * tooFarRange )
-		{
-			// crouch both for cover behind our buildings, but also to slow us down so we hit our move goal more accurately
-			me->PressCrouchButton();
-		}
-
-		if ( rangeToSentry > tooFarRange )
-		{
-			if ( m_repathTimer.IsElapsed() )
-			{
-				m_repathTimer.Start( RandomFloat( 1.0f, 2.0f ) );
-
-				CTFBotPathCost cost( me, FASTEST_ROUTE );
-				m_path.Compute( me, mySentry->GetAbsOrigin(), cost );
-			}
-
-			m_path.Update( me );
-		}
-		else
-		{
-			// we are in position - work on our buildings
-			me->StopLookingAroundForEnemies();
-			me->GetBodyInterface()->AimHeadTowards( mySentry->WorldSpaceCenter(), IBody::CRITICAL, 1.0f, NULL, "Work on my Sentry" );
-			me->PressFireButton();
-		}
-
-		return;
-	}
-
-	// sit near both buildings
-	Vector betweenMyBuildings = ( mySentry->GetAbsOrigin() + myDispenser->GetAbsOrigin() ) / 2.0f;
-
-	// try to equalize distance between both
-	float rangeToSentry = me->GetDistanceBetween( mySentry );
-	float rangeToDispenser = me->GetDistanceBetween( myDispenser );
-
-	const float equalTolerance = 25.0f;
-
-	if ( rangeToSentry < 1.2f * tooFarRange && rangeToDispenser < 1.2f * tooFarRange )
-	{
-		// crouch both for cover behind our buildings, but also to slow us down so we hit our move goal more accurately
-		me->PressCrouchButton();
-	}
-
-	if ( fabs( rangeToDispenser - rangeToSentry ) > equalTolerance || rangeToSentry > tooFarRange || rangeToDispenser > tooFarRange )
-	{
-		if ( m_repathTimer.IsElapsed() )
-		{
-			m_repathTimer.Start( RandomFloat( 1.0f, 2.0f ) );
-
-			CTFBotPathCost cost( me, FASTEST_ROUTE );
-			m_path.Compute( me, betweenMyBuildings, cost );
-		}
-
-		m_path.Update( me );
-	}
-
-	if ( rangeToSentry < tooFarRange || rangeToDispenser < tooFarRange )
-	{
-		// we are (nearly) in position - work on our buildings
-		m_searchTimer.Invalidate();
-
-		CBaseObject *workTarget = mySentry;
-
-		if ( mySentry->HasSapper() || mySentry->IsPlasmaDisabled() )
-			workTarget = mySentry;
-		else if ( myDispenser->HasSapper() || myDispenser->IsPlasmaDisabled() )
-			workTarget = myDispenser;
-		else if ( mySentry->GetTimeSinceLastInjury() < 1.0f || mySentry->GetHealth() < mySentry->GetMaxHealth() )
-			workTarget = mySentry;
-		else if ( mySentry->IsBuilding() )
-			workTarget = mySentry;
-		else if ( myDispenser->IsBuilding() )
-			workTarget = myDispenser;
-		else if ( mySentry->GetUpgradeLevel() < 3 )
-			workTarget = mySentry;
-		else if ( myDispenser->GetHealth() < myDispenser->GetMaxHealth() )
-			workTarget = myDispenser;
-		else if ( myDispenser->GetUpgradeLevel() < mySentry->GetUpgradeLevel() )
-			workTarget = myDispenser;
-
-		me->StopLookingAroundForEnemies();
-		me->GetBodyInterface()->AimHeadTowards( workTarget->WorldSpaceCenter(), IBody::CRITICAL, 1.0f, NULL, "Work on my buildings" );
-		me->PressFireButton();
-	}
+	me->PressCrouchButton();
+	me->PressFireButton();
 }
 
 
 //---------------------------------------------------------------------------------------------
-bool CTFBotEngineerBuilding::IsMetalSourceNearby( CTFBot *me ) const
+void CTFBotEngineerBuilding::GuardNest( CTFBot *me, CObjectSentrygun *mySentry )
 {
-	CUtlVector< CNavArea * > nearbyVector;
-	CollectSurroundingAreas( &nearbyVector, me->GetLastKnownArea(), 2000.0f, me->GetLocomotionInterface()->GetStepHeight(), me->GetLocomotionInterface()->GetStepHeight() );
+	const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
+	const bool isThreatVisible = threat && threat->IsVisibleRecently();
+	const bool isInCombat = isThreatVisible || mySentry->GetTarget() != NULL;
 
-	for( int i=0; i<nearbyVector.Count(); ++i )
+	if ( isInCombat != m_wasInCombat )
 	{
-		CTFNavArea *area = (CTFNavArea *)nearbyVector[i];
-		if ( area->HasAttributeTF( TF_NAV_HAS_AMMO ) )
+		m_wasInCombat = isInCombat;
+		m_repathTimer.Invalidate();
+	}
+
+	if ( m_repathTimer.IsElapsed() )
+	{
+		Vector spot;
+		bool hasSpot;
+
+		if ( isInCombat )
 		{
-			return true;
+			const float combatRange = 200.0f;
+
+			m_repathTimer.Start( 5.0f );
+			hasSpot = FindSpotBehindSentry( me, mySentry, combatRange, combatRange, 0.0f, &spot ) ||
+					  FindSpotBehindSentry( me, mySentry, combatRange, combatRange, 90.0f, &spot );
+		}
+		else
+		{
+			m_repathTimer.Start( RandomFloat( 2.0f, 4.0f ) );
+			hasSpot = FindSpotBehindSentry( me, mySentry, 120.0f, 280.0f, 100.0f, &spot );
 		}
 
-		// this assumes all spawn rooms have resupply cabinets
-		if ( me->GetTeamNumber() == TF_TEAM_RED && area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED ) )
+		if ( hasSpot )
 		{
-			return true;
-		}
-
-		if ( me->GetTeamNumber() == TF_TEAM_BLUE && area->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE ) )
-		{
-			return true;
+			CTFBotPathCost cost( me, FASTEST_ROUTE );
+			m_path.Compute( me, spot, cost );
 		}
 	}
 
-	return false;
+	m_path.Update( me );
+
+	if ( isThreatVisible )
+	{
+		me->EquipBestWeaponForThreat( threat );
+	}
 }
 
 
@@ -277,51 +544,60 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 	CObjectTeleporter *myTeleportEntrance = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_ENTRANCE );
 	CObjectTeleporter *myTeleportExit = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_EXIT );
 
-	bool isUnderAttack = ( me->GetTimeSinceLastInjury() < 1.0f );
-	isUnderAttack |= ( mySentry && ( mySentry->HasSapper() || mySentry->IsPlasmaDisabled() ) );
-	isUnderAttack |= ( myDispenser && ( myDispenser->HasSapper() || myDispenser->IsPlasmaDisabled() ) );
+	const bool isInDanger = IsEngineerInDanger( me );
 
 	me->StartLookingAroundForEnemies();
+
+	if ( m_sentryBuildHint != NULL && !m_sentryBuildHint->IsEnabled() )
+	{
+		m_sentryBuildHint = NULL;
+	}
 
 	// try to build a Sentry
 	if ( !mySentry )
 	{
-		m_nearbyMetalStatus = NEARBY_METAL_UNKNOWN;
-
 		// react to nearby threats if our sentry is down
 		const CKnownEntity *threat = me->GetVisionInterface()->GetPrimaryKnownThreat();
 		if ( threat && threat->IsVisibleRecently() &&
-            me->IsLineOfFireClear( threat->GetEntity()->EyePosition() ) )
+			 me->IsLineOfFireClear( threat->GetEntity()->EyePosition() ) )
 		{
 			me->EquipBestWeaponForThreat( threat );
 		}
 
-		if ( !m_hasBuiltSentry && m_sentryTriesLeft > 0 )
+		if ( isInDanger )
 		{
-			--m_sentryTriesLeft;
+			return Continue();
+		}
 
-			if ( m_sentryBuildHint )
+		if ( m_sentryTriesLeft <= 0 )
+		{
+			if ( m_hasPreciseSentrySpot )
 			{
-				return SuspendFor( new CTFBotEngineerBuildSentryGun( m_sentryBuildHint ), "Building a Sentry at a hint location" );
+				me->m_lastEngineerBuildSpot = m_sentrySpot;
 			}
 
-			return SuspendFor( new CTFBotEngineerBuildSentryGun, "Building a Sentry" );
-		}
-		else
-		{
-			// can't build a Sentry here - pick a new place
 			return ChangeTo( new CTFBotEngineerMoveToBuild, "Couldn't find a place to build" );
 		}
+
+		--m_sentryTriesLeft;
+
+		if ( m_sentryBuildHint != NULL )
+		{
+			return SuspendFor( new CTFBotEngineerBuildSentryGun( m_sentryBuildHint ), "Building a Sentry at a hint location" );
+		}
+
+		if ( m_hasPreciseSentrySpot )
+		{
+			return SuspendFor( new CTFBotEngineerBuildSentryGun( m_sentrySpot, m_sentryYaw ), "Building a Sentry on my build spot" );
+		}
+
+		return SuspendFor( new CTFBotEngineerBuildSentryGun( m_sentrySpot ), "Building a Sentry" );
 	}
 
-	// I have a Sentry
-	m_hasBuiltSentry = true;
-
-	if ( m_sentryBuildHint != NULL && !m_sentryBuildHint->IsEnabled() )
-	{
-		// our hint has been disabled and no longer has influence on our behavior
-		m_sentryBuildHint = NULL;
-	}
+	m_sentrySpot = mySentry->GetAbsOrigin();
+	m_sentryYaw = mySentry->GetAbsAngles().y;
+	m_hasPreciseSentrySpot = true;
+	m_sentryTriesLeft = MaxPlacementAttempts;
 
 	// periodically check that our Sentry is still near the contested point
 	if ( m_sentryBuildHint == NULL || !m_sentryBuildHint->IsSticky() )
@@ -366,7 +642,6 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 		}
 	}
 
-	// if my dispenser is too far away from my sentry, destroy and rebuild it next update
 	// @TODO: Flag hint-built entities for a larger range
 	const float maxSeparation = 500.0f;
 	if ( myDispenser )
@@ -378,62 +653,25 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 		}
 	}
 
-	// build up the sentry all the way if there is a metal source nearby
-	if ( mySentry->GetUpgradeLevel() < 3 )
-	{
-		if ( m_nearbyMetalStatus == NEARBY_METAL_UNKNOWN )
-		{
-			m_nearbyMetalStatus = IsMetalSourceNearby( me ) ? NEARBY_METAL_EXISTS : NEARBY_METAL_NONE;
-		}
+	const bool canStartBuilding = !isInDanger && !mySentry->IsBuilding() && !IsSentryInTrouble( mySentry );
 
-		if ( m_nearbyMetalStatus == NEARBY_METAL_EXISTS )
-		{
-			UpgradeAndMaintainBuildings( me );
-			return Continue();
-		}
+	if ( myDispenser )
+	{
+		m_dispenserRetryTimer.Start( 10.0f );
 	}
-
-/*
-	if ( myTeleportExit )
+	else if ( canStartBuilding && m_dispenserRetryTimer.IsElapsed() && ( !TFGameRules()->IsInTraining() || myTeleportExit ) )
 	{
-		// if my teleporter exit is too far away from my sentry, destroy and rebuild it next update
-		if ( ( mySentry->GetAbsOrigin() - myTeleportExit->GetAbsOrigin() ).IsLengthGreaterThan( maxSeparation ) )
-		{
-			myTeleportExit->DestroyObject();
-			myTeleportExit = NULL;
-		}
-	}
-*/
-
-	// try to build a Dispenser (build after tele exit in training)
-	if ( !TFGameRules()->IsInTraining() || myTeleportExit )
-	{
-		const float dispenserRebuildInterval = 10.0f;
-		if ( myDispenser )
-		{
-			// don't rebuild immediately after building is destroyed
-			m_dispenserRetryTimer.Start( dispenserRebuildInterval );
-		}
-		else if ( m_dispenserRetryTimer.IsElapsed() && !isUnderAttack )
-		{
-			m_dispenserRetryTimer.Start( dispenserRebuildInterval );
-
-			return SuspendFor( new CTFBotEngineerBuildDispenser, "Building a Dispenser" );
-		}
+		return SuspendFor( new CTFBotEngineerBuildDispenser, "Building a Dispenser" );
 	}
 
 	// try to build a Teleporter Exit
-	const float exitRebuildInterval = TFGameRules()->IsInTraining() ? 5.0f : 30.0f;
 	if ( myTeleportExit )
 	{
 		// don't rebuild immediately after building is destroyed
-		m_teleportExitRetryTimer.Start( exitRebuildInterval );
+		m_teleportExitRetryTimer.Start( 15.0f );
 	}
-	else if ( m_teleportExitRetryTimer.IsElapsed() && myTeleportEntrance && !isUnderAttack )
+	else if ( canStartBuilding && myTeleportEntrance && m_teleportExitRetryTimer.IsElapsed() && ( TFGameRules()->IsInTraining() || myDispenser ) )
 	{
-		m_teleportExitRetryTimer.Start( exitRebuildInterval );
-
-		// we need to build a teleporter exit yet
 		if ( m_sentryBuildHint != NULL )
 		{
 			// if there are teleporter exit hints, find the closest one to our sentry and use it
@@ -458,10 +696,21 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 				}
 			}
 		}
-		else if ( me->IsRangeLessThan( mySentry, 300.0f ) )
+
+		return SuspendFor( new CTFBotEngineerBuildTeleportExit, "Building teleporter exit" );
+	}
+
+	const int lowMetal = 5;
+	CBaseObject *workTarget = SelectWorkTarget( me );
+	const bool isSapped = workTarget && ( workTarget->HasSapper() || workTarget->IsPlasmaDisabled() );
+
+	if ( me->GetAmmoCount( TF_AMMO_METAL ) < lowMetal && !isInDanger && !isSapped && m_getAmmoTimer.IsElapsed() )
+	{
+		m_getAmmoTimer.Start( 1.0f );
+
+		if ( CTFBotGetAmmo::IsPossible( me ) )
 		{
-			// drop a teleporter exit near our sentry
-			return SuspendFor( new CTFBotEngineerBuildTeleportExit(), "Building teleporter exit" );
+			return SuspendFor( new CTFBotGetAmmo, "Out of metal" );
 		}
 	}
 
@@ -482,6 +731,19 @@ void CTFBotEngineerBuilding::OnEnd( CTFBot *me, Action< CTFBot > *nextAction )
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot > CTFBotEngineerBuilding::OnResume( CTFBot *me, Action< CTFBot > *interruptingAction )
 {
+	m_path.Invalidate();
+	m_repathTimer.Invalidate();
+
+	const float retryInterval = 5.0f;
+	if ( m_dispenserRetryTimer.GetRemainingTime() < retryInterval )
+	{
+		m_dispenserRetryTimer.Start( retryInterval );
+	}
+	if ( m_teleportExitRetryTimer.GetRemainingTime() < retryInterval )
+	{
+		m_teleportExitRetryTimer.Start( retryInterval );
+	}
+
 	return Continue();
 }
 

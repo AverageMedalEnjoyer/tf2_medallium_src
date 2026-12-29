@@ -214,6 +214,12 @@ bool PointInNoBuild( const Vector &vecBuildOrigin, const CBaseObject* pObj )
 	if ( !pObj )
 		return false;
 
+	return PointInNoBuild( vecBuildOrigin, pObj->GetType(), pObj->GetTeamNumber() );
+}
+
+//-----------------------------------------------------------------------------
+bool PointInNoBuild( const Vector &vecBuildOrigin, int iObjectType, int iTeam )
+{
 	for ( int i = 0; i < IFuncNoBuildAutoList::AutoList().Count(); ++i )
 	{
 		CFuncNoBuild *pNoBuild = static_cast< CFuncNoBuild* >( IFuncNoBuildAutoList::AutoList()[i] );
@@ -221,11 +227,11 @@ bool PointInNoBuild( const Vector &vecBuildOrigin, const CBaseObject* pObj )
 		// Are we within this no build?
 		if ( pNoBuild->GetActive()
 			 && pNoBuild->PointIsWithin( vecBuildOrigin )
-			 && pNoBuild->PreventsBuildOf( pObj->GetType() ) )
+			 && pNoBuild->PreventsBuildOf( iObjectType ) )
 		{
 			// See if this ent's on the team we're set to deny
 			int nDenyTeam = pNoBuild->GetTeamNumber();
-			if ( !nDenyTeam || nDenyTeam == pObj->GetTeamNumber() )
+			if ( !nDenyTeam || nDenyTeam == iTeam )
 				return true;
 		}
 	}

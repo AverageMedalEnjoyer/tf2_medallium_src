@@ -6,6 +6,9 @@
 #ifndef TF_BOT_ENGINEER_BUILD_TELEPORT_EXIT_H
 #define TF_BOT_ENGINEER_BUILD_TELEPORT_EXIT_H
 
+class CObjectSentrygun;
+
+
 class CTFBotEngineerBuildTeleportExit : public Action< CTFBot >
 {
 public:
@@ -23,7 +26,7 @@ public:
 private:
 	PathFollower m_path;
 
-	bool m_hasPreciseBuildLocation;
+	bool m_hasBuildLocation;
 	Vector m_buildLocation;
 	float m_buildAngle;
 
@@ -31,6 +34,10 @@ private:
 	CountdownTimer m_repathTimer;
 	CountdownTimer m_getAmmoTimer;
 	CountdownTimer m_searchTimer;
+	CountdownTimer m_placeTimer;
+	CountdownTimer m_rotateTimer;
+
+	bool SelectBuildLocation( CTFBot *me, CObjectSentrygun *mySentry, const Vector &nestCenter );
 };
 
 #endif // TF_BOT_ENGINEER_BUILD_TELEPORT_EXIT_H

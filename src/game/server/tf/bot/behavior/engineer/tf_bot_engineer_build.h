@@ -22,6 +22,7 @@ public:
 	virtual EventDesiredResult< CTFBot > OnTerritoryLost( CTFBot *me, int territoryID );
 
 	virtual QueryResultType	ShouldHurry( const INextBot *me ) const;							// are we in a hurry?
+	virtual QueryResultType	ShouldRetreat( const INextBot *me ) const;
 	virtual QueryResultType ShouldAttack( const INextBot *me, const CKnownEntity *them ) const;	// should we attack "them"?
 
 	virtual const char *GetName( void ) const	{ return "EngineerBuild"; };

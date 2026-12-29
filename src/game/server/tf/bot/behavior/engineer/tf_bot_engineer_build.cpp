@@ -15,6 +15,7 @@
 #include "bot/behavior/engineer/tf_bot_engineer_build.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_entrance.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
+#include "bot/behavior/engineer/tf_bot_engineer_building.h"
 
 
 #include "raid/tf_raid_logic.h"
@@ -90,6 +91,20 @@ EventDesiredResult< CTFBot > CTFBotEngineerBuild::OnTerritoryLost( CTFBot *me, i
 
 
 //---------------------------------------------------------------------------------------------
+QueryResultType CTFBotEngineerBuild::ShouldRetreat( const INextBot *meBot ) const
+{
+	CTFBot *me = (CTFBot *)meBot->GetEntity();
+
+	if ( me->GetHealth() < 80 )
+	{
+		return ANSWER_UNDEFINED;
+	}
+
+	return ANSWER_NO;
+}
+
+
+//---------------------------------------------------------------------------------------------
 // Hack to disable ammo/health gathering elsewhere
 QueryResultType CTFBotEngineerBuild::ShouldHurry( const INextBot *meBot ) const
 {
@@ -119,6 +134,18 @@ QueryResultType CTFBotEngineerBuild::ShouldAttack( const INextBot *meBot, const 
 {
 	CTFBot *me = (CTFBot *)meBot->GetEntity();
 	CObjectSentrygun *mySentry = (CObjectSentrygun *)me->GetObjectOfType( OBJ_SENTRYGUN );
+	CObjectDispenser *myDispenser = (CObjectDispenser *)me->GetObjectOfType( OBJ_DISPENSER );
+	CObjectTeleporter *myTeleExit = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_EXIT );
+
+	CBaseObject *buildings[] = { mySentry, myDispenser, myTeleExit };
+	for( int i=0; i<ARRAYSIZE( buildings ); ++i )
+	{
+		CBaseObject *building = buildings[i];
+		if ( building && ( building->HasSapper() || building->IsPlasmaDisabled() || building->IsBuilding() || IsBuildingDamaged( building ) ) )
+		{
+			return ANSWER_NO;
+		}
+	}
 
 	CTFPlayer *themPlayer = ToTFPlayer( them->GetEntity() );
 

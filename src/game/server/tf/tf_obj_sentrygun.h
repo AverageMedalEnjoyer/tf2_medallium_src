@@ -80,6 +80,7 @@ public:
 
 	void			ClearTarget( void ) { m_hEnemy = NULL; }
 	CBaseEntity		*GetTarget( void ) { return m_hEnemy.Get(); }
+	bool			IsAmmoFull( void ) const;
 	void			FireNextFrame( void ) { m_bFireNextFrame = true; }
 	void			FireRocketNextFrame( void ) {m_bFireRocketNextFrame = true; }
 
@@ -225,6 +226,14 @@ private:
 
 	float m_flScaledSentry;
 };
+
+inline bool CObjectSentrygun::IsAmmoFull( void ) const
+{
+	if ( m_iAmmoShells < m_iMaxAmmoShells )
+		return false;
+
+	return GetUpgradeLevel() < 3 || m_iAmmoRockets >= m_iMaxAmmoRockets;
+}
 
 // sentry rocket class just to give it a unique class name, so we can distinguish it from other rockets
 class CTFProjectile_SentryRocket : public CTFProjectile_Rocket

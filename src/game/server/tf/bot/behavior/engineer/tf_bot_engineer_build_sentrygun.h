@@ -12,8 +12,9 @@ class CTFBotHintSentrygun;
 class CTFBotEngineerBuildSentryGun : public Action< CTFBot >
 {
 public:
-	CTFBotEngineerBuildSentryGun( void );
 	CTFBotEngineerBuildSentryGun( CTFBotHintSentrygun *sentryBuildHint );
+	CTFBotEngineerBuildSentryGun( const Vector &sentryBuildSpot, float sentryYaw );
+	CTFBotEngineerBuildSentryGun( const Vector &buildLocation );
 
 	virtual ActionResult< CTFBot >	OnStart( CTFBot *me, Action< CTFBot > *priorAction );
 	virtual ActionResult< CTFBot >	Update( CTFBot *me, float interval );
@@ -27,17 +28,23 @@ private:
 	CountdownTimer m_giveUpTimer;
 	CountdownTimer m_getAmmoTimer;
 	CountdownTimer m_repathTimer;
-	CountdownTimer m_buildTeleporterExitTimer;
+	CountdownTimer m_preciseSpotTimer;
 
-	int m_sentryTriesLeft;
 	PathFollower m_path;
 
-	CTFBotHintSentrygun *m_sentryBuildHint;
+	CHandle< CTFBotHintSentrygun > m_sentryBuildHint;
 	Vector m_sentryBuildLocation;
+	Vector m_standLocation;
+
+	bool m_hasPreciseSpot;
+	float m_sentryYaw;
 
 	int m_wanderWay;
 	bool m_needToAimSentry;
-	Vector m_sentryBuildAimTarget;
+
+	void GiveUpOnPreciseSpot( void );
+	void PlaceSentryOnTrainingHint( CTFBot *me );
+	void PlaceSentryNearby( CTFBot *me );
 };
 
 

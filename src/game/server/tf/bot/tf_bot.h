@@ -46,6 +46,15 @@ const BlastJumpSpot_t *FindNearestUsableBlastJumpSpot( CTFBot *me, float maxRang
                                                       float minDot = 0.55f );
 
 //----------------------------------------------------------------------------
+
+bool FindNearestUsableEngineerBuildSpot( CTFBot *me, const Vector &objective, Vector *spotOut );
+
+void ClaimEngineerBuildSpot( CTFBot *claimer, const Vector &origin );
+void ReleaseEngineerBuildSpotClaims( CTFBot *claimer );
+
+Vector GetBestEngineerObjectiveOrigin( CTFBot *me );
+
+//----------------------------------------------------------------------------
 // These must remain in sync with the bot_generator's spawnflags in tf.fgd:
 #define TFBOT_IGNORE_ENEMY_SCOUTS		0x0001
 #define TFBOT_IGNORE_ENEMY_SOLDIERS		0x0002
@@ -617,6 +626,8 @@ public:
 	};
 
 	CUtlVector< BotLoadoutItem_t > vecSavedRandomLoadout;
+
+	Vector m_lastEngineerBuildSpot;
 
 private:
 	CTFBotLocomotion	*m_locomotor;

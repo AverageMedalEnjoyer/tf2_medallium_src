@@ -16,21 +16,21 @@
 #include "bot/behavior/engineer/tf_bot_engineer_building.h"
 #include "bot/map_entities/tf_bot_hint_sentrygun.h"
 #include "bot/behavior/tf_bot_get_ammo.h"
-#include "bot/behavior/tf_bot_retreat_to_cover.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_entrance.h"
-#include "bot/behavior/engineer/tf_bot_engineer_build_teleport_exit.h"
 #include "bot/behavior/tf_bot_mvm_defenders.h"
 #include "trigger_area_capture.h"
 #include "entity_capture_flag.h"
+#include "func_capture_zone.h"
+#include "func_respawnroom.h"
 
 #include "raid/tf_raid_logic.h"
 
 
 extern ConVar tf_bot_path_lookahead_range;
+extern ConVar tf_bot_engineer_use_build_spots;
 
 ConVar tf_bot_debug_sentry_placement( "tf_bot_debug_sentry_placement", "0", FCVAR_CHEAT );
 ConVar tf_bot_max_teleport_exit_travel_to_point( "tf_bot_max_teleport_exit_travel_to_point", "2500", FCVAR_CHEAT, "In an offensive engineer bot's tele exit is farther from the point than this, destroy it" );
-ConVar tf_bot_min_teleport_travel( "tf_bot_min_teleport_travel", "3000", FCVAR_CHEAT, "Minimum travel distance between teleporter entrance and exit before engineer bot will build one" );
 
 //--------------------------------------------------------------------------------------------------------
 static Vector s_pointCentroid;
@@ -52,6 +52,26 @@ int CompareRangeToPoint( CTFNavArea * const *area1, CTFNavArea * const *area2 )
 
 
 //---------------------------------------------------------------------------------------------
+static bool IsNearFriendlySentry( CTFBot *me, const Vector &pos )
+{
+	const float minSentrySeparation = 300.0f;
+
+	for( int i=0; i<IBaseObjectAutoList::AutoList().Count(); ++i )
+	{
+		CBaseObject *obj = static_cast< CBaseObject * >( IBaseObjectAutoList::AutoList()[i] );
+
+		if ( obj->GetType() == OBJ_SENTRYGUN && obj->InSameTeam( me ) && !obj->IsPlacing() && obj->GetHealth() > 0 )
+		{
+			if ( ( pos - obj->GetAbsOrigin() ).IsLengthLessThan( minSentrySeparation ) )
+				return true;
+		}
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
 void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 {
 	// if we have a predesignated build area, we're done
@@ -59,6 +79,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 		return;
 
 	m_sentryAreaVector.RemoveAll();
+	m_totalSurfaceArea = 0.0f;
 
 	CUtlVector< CTFNavArea * > pointAreaVector;
 	Vector pointCentroid = vec3_origin;
@@ -197,15 +218,27 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 	s_pointCentroid = pointCentroid;
 	exposedAreaVector.Sort( CompareRangeToPoint );
 
+	CUtlVector< CTFNavArea * > crowdedAreaVector;
 	for( i=0; i<exposedAreaVector.Count() * keepRatio; ++i )
 	{
 		CTFNavArea *usableArea = exposedAreaVector[i];
 
-		m_sentryAreaVector.AddToTail( usableArea );
+		if ( IsNearFriendlySentry( me, usableArea->GetCenter() ) )
+		{
+			crowdedAreaVector.AddToTail( usableArea );
+		}
+		else
+		{
+			m_sentryAreaVector.AddToTail( usableArea );
+		}
+	}
+
+	if ( m_sentryAreaVector.Count() == 0 )
+	{
+		m_sentryAreaVector.AddVectorToTail( crowdedAreaVector );
 	}
 
 	// calculate total surface area
-	m_totalSurfaceArea = 0.0f;
 	FOR_EACH_VEC( m_sentryAreaVector, it )
 	{
 		CTFNavArea *area = m_sentryAreaVector[ it ];
@@ -221,6 +254,147 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 
 
 //---------------------------------------------------------------------------------------------
+static bool FindActiveBomb( Vector *bombPos, bool *isCarried )
+{
+	for( int i=0; i<ICaptureFlagAutoList::AutoList().Count(); ++i )
+	{
+		CCaptureFlag *flag = static_cast< CCaptureFlag * >( ICaptureFlagAutoList::AutoList()[i] );
+
+		if ( flag->IsStolen() )
+		{
+			CTFPlayer *carrier = ToTFPlayer( flag->GetOwnerEntity() );
+			if ( !carrier || !carrier->IsAlive() )
+				continue;
+
+			*bombPos = carrier->WorldSpaceCenter();
+			*isCarried = true;
+		}
+		else
+		{
+			*bombPos = flag->WorldSpaceCenter();
+			*isCarried = false;
+		}
+
+		if ( !IsPointInsideInvaderSpawnRoom( *bombPos ) && !IsNavAreaInsideInvaderSpawnRoom( TheNavMesh->GetNearestNavArea( *bombPos ) ) )
+			return true;
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
+static CTFNavArea *SelectRandomAreaNear( CTFBot *me, const Vector &pos, float minRange, float maxRange )
+{
+	Vector dir;
+	AngleVectors( QAngle( 0, RandomFloat( 0.0f, 360.0f ), 0 ), &dir );
+
+	const float searchRange = 700.0f;
+	CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( pos + RandomFloat( minRange, maxRange ) * dir, false, searchRange );
+
+	if ( IsNavAreaInsideInvaderSpawnRoom( area ) || IsPointInsideInvaderSpawnRoom( area->GetCenter() ) )
+		return NULL;
+
+	if ( !IsBuildingSpaceClear( me, OBJ_SENTRYGUN, area->GetCenter() ) )
+		return NULL;
+
+	return area;
+}
+
+
+//---------------------------------------------------------------------------------------------
+static bool CanSentrySeeRoom( CTFBot *me, const Vector &pos, const Vector &roomMins, const Vector &roomMaxs )
+{
+	const Vector eye = pos + Vector( 0, 0, 60.0f );
+	const float z = ( roomMins.z + roomMaxs.z ) / 2.0f + 20.0f;
+
+	const Vector targets[] =
+	{
+		Vector( ( roomMins.x + roomMaxs.x ) / 2.0f, ( roomMins.y + roomMaxs.y ) / 2.0f, z ),
+		Vector( roomMins.x, roomMins.y, z ),
+		Vector( roomMaxs.x, roomMins.y, z ),
+		Vector( roomMins.x, roomMaxs.y, z ),
+		Vector( roomMaxs.x, roomMaxs.y, z )
+	};
+
+	for( int i=0; i<ARRAYSIZE( targets ); ++i )
+	{
+		trace_t tr;
+		UTIL_TraceLine( eye, targets[i], MASK_SOLID_BRUSHONLY, me, COLLISION_GROUP_NONE, &tr );
+
+		if ( tr.fraction > 0.85f )
+			return true;
+	}
+
+	return false;
+}
+
+
+//---------------------------------------------------------------------------------------------
+Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) const
+{
+	Vector bombPos;
+	bool isBombCarried;
+
+	if ( !me->GetObjectOfType( OBJ_DISPENSER ) && FindActiveBomb( &bombPos, &isBombCarried ) )
+	{
+		const float minRange = isBombCarried ? 450.0f : 0.0f;
+		const float maxRange = isBombCarried ? 850.0f : 400.0f;
+
+		const int maxBombTries = 48;
+		for( int i=0; i<maxBombTries; ++i )
+		{
+			CTFNavArea *area = SelectRandomAreaNear( me, bombPos, minRange, maxRange );
+
+			if ( area )
+				return area->GetCenter();
+		}
+	}
+
+	CUtlVector< CBaseEntity * > roomVector;
+	CBaseEntity *room = NULL;
+	while( ( room = gEntList.FindEntityByClassname( room, "func_respawnroom" ) ) != NULL )
+	{
+		if ( room->GetTeamNumber() == TF_TEAM_PVE_INVADERS )
+		{
+			roomVector.AddToTail( room );
+		}
+	}
+
+	const int maxRoomTries = ( roomVector.Count() > 0 ) ? 64 : 0;
+	for( int i=0; i<maxRoomTries; ++i )
+	{
+		room = roomVector[ RandomInt( 0, roomVector.Count()-1 ) ];
+
+		CTFNavArea *area = SelectRandomAreaNear( me, room->WorldSpaceCenter(), 420.0f, 1100.0f );
+		if ( !area )
+			continue;
+
+		Vector mins, maxs;
+		room->CollisionProp()->WorldSpaceAABB( &mins, &maxs );
+
+		if ( CanSentrySeeRoom( me, area->GetCenter(), mins, maxs ) )
+			return area->GetCenter();
+	}
+
+	if ( ICaptureZoneAutoList::AutoList().Count() > 0 )
+	{
+		CCaptureZone *hatch = static_cast< CCaptureZone * >( ICaptureZoneAutoList::AutoList()[0] );
+
+		const int maxHatchTries = 48;
+		for( int i=0; i<maxHatchTries; ++i )
+		{
+			CTFNavArea *area = SelectRandomAreaNear( me, hatch->WorldSpaceCenter(), 200.0f, 600.0f );
+			if ( area )
+				return area->GetCenter();
+		}
+	}
+
+	return me->GetAbsOrigin();
+}
+
+
+//---------------------------------------------------------------------------------------------
 /**
  * Doesn't recompute the potential areas, just reselected from the list
  */
@@ -230,7 +404,9 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 
 	m_sentryBuildHint = NULL;
 	m_sentryBuildLocation = vec3_origin;
+	m_hasBuildSpot = false;
 
+	ReleaseEngineerBuildSpotClaims( me );
 
 	// if we have a build spot, use it
 	if ( me->GetHomeArea() )
@@ -239,189 +415,9 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 		return;
 	}
 
-	// MVM defender Engineers: Build near the invader spawn room, the bomb carrier, or the bomb if it's dropped.
-    if ( TFGameRules() && TFGameRules()->IsMannVsMachineMode() &&
-         me->GetTeamNumber() == TF_TEAM_PVE_DEFENDERS )
-    {
-        CBaseObject *pSentry    = me->GetObjectOfType( OBJ_SENTRYGUN );
-        CBaseObject *pDispenser = me->GetObjectOfType( OBJ_DISPENSER );
-
-        if ( !pSentry && !pDispenser )
-        {
-            CCaptureFlag *pBomb   = NULL;
-            CTFPlayer    *pCarrier = NULL;
-            Vector        bombPos  = vec3_origin;
-            bool          bCarried = false;
-
-            for ( CBaseEntity *pEnt = gEntList.FindEntityByClassname( NULL, "item_teamflag" );
-                  pEnt;
-                  pEnt = gEntList.FindEntityByClassname( pEnt, "item_teamflag" ) )
-            {
-                CCaptureFlag *pFlag = dynamic_cast< CCaptureFlag * >( pEnt );
-                if ( !pFlag )
-                    continue;
-
-                Vector flagPos = pFlag->WorldSpaceCenter();
-
-                if ( pFlag->IsStolen() )
-                {
-                    CTFPlayer *pOwner = ToTFPlayer( pFlag->GetOwnerEntity() );
-                    if ( pOwner && pOwner->IsAlive() &&
-                         !IsPointInsideInvaderSpawnRoom( pOwner->WorldSpaceCenter() ) )
-                    {
-                        CNavArea *pArea = TheNavMesh->GetNearestNavArea( pOwner->WorldSpaceCenter() );
-                        if ( !IsNavAreaInsideInvaderSpawnRoom( pArea ) )
-                        {
-                            pBomb    = pFlag;
-                            pCarrier = pOwner;
-                            bombPos  = pOwner->WorldSpaceCenter();
-                            bCarried = true;
-                            break;
-                        }
-                    }
-                }
-                else if ( !IsPointInsideInvaderSpawnRoom( flagPos ) )
-                {
-                    CNavArea *pArea = TheNavMesh->GetNearestNavArea( flagPos );
-                    if ( !IsNavAreaInsideInvaderSpawnRoom( pArea ) )
-                    {
-                        pBomb   = pFlag;
-                        bombPos = flagPos;
-                        bCarried = false;
-                        break;
-                    }
-                }
-            }
-
-            if ( pBomb )
-            {
-                // Choose radius based on whether the bomb is being carried
-                float flMinRadius, flMaxRadius;
-                if ( bCarried )
-                {
-                    flMinRadius = 450.0f;
-                    flMaxRadius = 850.0f;
-                }
-                else
-                {
-                    // dropped, random range of 400
-                    flMinRadius = 0.0f;
-                    flMaxRadius = 400.0f;
-                }
-
-				// Attempt to find a valid build location around the bomb
-                for ( int attempt = 0; attempt < 48; ++attempt )
-                {
-                    float angle = RandomFloat( 0.0f, 6.2831853f );
-                    float dist  = RandomFloat( flMinRadius, flMaxRadius );
-                    Vector offset( cosf( angle ) * dist, sinf( angle ) * dist, 0.0f );
-                    Vector candidate = bombPos + offset;
-
-                    CNavArea *pArea = TheNavMesh->GetNearestNavArea( candidate,
-                                                                     false, 600.0f, false, true, TEAM_ANY );
-                    if ( !pArea )
-                        continue;
-
-                    // Never build inside an invader spawnroom
-                    if ( IsNavAreaInsideInvaderSpawnRoom( pArea ) )
-                        continue;
-
-                    if ( IsPointInsideInvaderSpawnRoom( pArea->GetCenter() ) )
-                        continue;
-
-                    Vector buildPos = pArea->GetCenter();
-                    buildPos.z += 8.0f;
-
-                    m_sentryBuildLocation = buildPos;
-                    return;
-                }
-            }
-        }
-
-		CUtlVector< CBaseEntity * > rooms;
-		for ( CBaseEntity *pEnt = gEntList.FindEntityByClassname( NULL, "func_respawnroom" );
-			  pEnt;
-			  pEnt = gEntList.FindEntityByClassname( pEnt, "func_respawnroom" ) )
-		{
-			if ( pEnt->GetTeamNumber() == TF_TEAM_PVE_INVADERS )
-				rooms.AddToTail( pEnt );
-		}
-
-		if ( rooms.Count() > 0 )
-		{
-			for ( int attempt = 0; attempt < 64; ++attempt )
-			{
-				CBaseEntity *pRoom = rooms[ RandomInt( 0, rooms.Count() - 1 ) ];
-				Vector roomOrigin = pRoom->WorldSpaceCenter();
-
-				// Get the actual brush bounds
-				Vector mins, maxs;
-				pRoom->CollisionProp()->WorldSpaceAABB( &mins, &maxs );
-
-				float angle = RandomFloat( 0.0f, 6.2831853f );
-				float dist  = RandomFloat( 420.0f, 1100.0f );	// a bit farther so we stay clear of walls
-				Vector offset( cosf( angle ) * dist, sinf( angle ) * dist, 0.0f );
-				Vector candidate = roomOrigin + offset;
-
-				CNavArea *pArea = TheNavMesh->GetNearestNavArea( candidate,
-																 false, 700.0f, false, true, TEAM_ANY );
-				if ( !pArea )
-					continue;
-
-				// Never build inside a spawnroom nav area
-				CTFNavArea *pTFArea = (CTFNavArea *)pArea;
-				if ( pTFArea && ( pTFArea->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE ) ||
-								  pTFArea->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED ) ) )
-					continue;
-
-				Vector buildPos = pArea->GetCenter();
-				buildPos.z += 8.0f;
-
-				// Also reject if the candidate is still inside an expanded version of the room brush
-				Vector expandedMins = mins - Vector( 80, 80, 40 );
-				Vector expandedMaxs = maxs + Vector( 80, 80, 40 );
-				if ( buildPos.x >= expandedMins.x && buildPos.x <= expandedMaxs.x &&
-					 buildPos.y >= expandedMins.y && buildPos.y <= expandedMaxs.y &&
-					 buildPos.z >= expandedMins.z && buildPos.z <= expandedMaxs.z )
-				{
-					continue;
-				}
-
-				Vector testPoints[5];
-				testPoints[0] = roomOrigin;
-				testPoints[1] = Vector( mins.x, mins.y, (mins.z + maxs.z) * 0.5f );
-				testPoints[2] = Vector( maxs.x, mins.y, (mins.z + maxs.z) * 0.5f );
-				testPoints[3] = Vector( mins.x, maxs.y, (mins.z + maxs.z) * 0.5f );
-				testPoints[4] = Vector( maxs.x, maxs.y, (mins.z + maxs.z) * 0.5f );
-
-				bool bCanSeeBrush = false;
-				Vector eye = buildPos + Vector( 0, 0, 60 );
-
-				for ( int t = 0; t < 5; ++t )
-				{
-					trace_t tr;
-					UTIL_TraceLine( eye, testPoints[t] + Vector( 0, 0, 20 ),
-									MASK_SOLID_BRUSHONLY, me, COLLISION_GROUP_NONE, &tr );
-
-					if ( tr.fraction > 0.85f )
-					{
-						bCanSeeBrush = true;
-						break;
-					}
-				}
-
-				if ( !bCanSeeBrush )
-					continue;
-
-				// Spot that can see the invader spawn brush
-				m_sentryBuildLocation = buildPos;
-				return;
-			}
-		}
-
-		// Fallback
-		// Note: Seems to break Engineer bots in a few MVM maps, where they will attempt to build inside of spawn. Not sure why this happens yet.
-		m_sentryBuildLocation = me->GetAbsOrigin();
+	if ( TFGameRules()->IsMannVsMachineMode() && me->GetTeamNumber() == TF_TEAM_PVE_DEFENDERS )
+	{
+		m_sentryBuildLocation = SelectMvMDefenderBuildLocation( me );
 		return;
 	}
 
@@ -446,15 +442,35 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 
 	if ( sentryHintVector.Count() > 0 )
 	{
-		int which = RandomInt( 0, sentryHintVector.Count()-1 );
+		CUtlVector< CTFBotHintSentrygun * > openHintVector;
+		for( int i=0; i<sentryHintVector.Count(); ++i )
+		{
+			if ( !IsNearFriendlySentry( me, sentryHintVector[i]->GetAbsOrigin() ) )
+			{
+				openHintVector.AddToTail( sentryHintVector[i] );
+			}
+		}
 
-		m_sentryBuildHint = sentryHintVector[ which ];
+		const CUtlVector< CTFBotHintSentrygun * > &hintVector = ( openHintVector.Count() > 0 ) ? openHintVector : sentryHintVector;
+		int which = RandomInt( 0, hintVector.Count()-1 );
+
+		m_sentryBuildHint = hintVector[ which ];
 		m_sentryBuildHint->SetPlayerOwner( me );
 		m_sentryBuildLocation = m_sentryBuildHint->GetAbsOrigin();
 
 		return;
 	}
 
+	if ( tf_bot_engineer_use_build_spots.GetBool() )
+	{
+		if ( FindNearestUsableEngineerBuildSpot( me, GetBestEngineerObjectiveOrigin( me ), &m_sentryBuildLocation ) )
+		{
+			m_hasBuildSpot = true;
+
+			ClaimEngineerBuildSpot( me, m_sentryBuildLocation );
+			return;
+		}
+	}
 
 	// collect nav area candidates
 	CollectBuildAreas( me );
@@ -546,7 +562,6 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 		return ChangeTo( new CTFBotEngineerBuilding, "Going back to my existing sentry nest" );
 	}
 
-	// offensive engineers need to place a forward teleporter
 	if ( ( TFGameRules()->IsAttackDefenseMode() && me->GetTeamNumber() == TF_TEAM_BLUE ) ||
 		 ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP && !TFGameRules()->IsAttackDefenseMode() && !TFGameRules()->IsInKothMode() ) )
 	{
@@ -555,7 +570,6 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 
 		if ( myTeleportExit )
 		{
-			// if exit is too far from the point, destroy it and try again
 			CTeamControlPoint *point = me->GetMyControlPoint();
 			if ( point )
 			{
@@ -576,60 +590,6 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 					}
 				}
 			}
-		}
-		else
-		{
-			CObjectTeleporter *myTeleportEntrance = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_ENTRANCE );
-			CTFNavArea *myArea = me->GetLastKnownArea();
-
-			bool shouldBuildExit = true;
-
-			// if we have a teleporter entrance, don't place the exit too close to it
-			if ( myTeleportEntrance && myArea )
-			{
-				myTeleportEntrance->UpdateLastKnownArea();
-				CTFNavArea *enterArea = (CTFNavArea *)myTeleportEntrance->GetLastKnownArea();
-
-				if ( enterArea )
-				{
-					float travelBetween = fabs( enterArea->GetIncursionDistance( myTeam ) - myArea->GetIncursionDistance( myTeam ) );
-
-					if ( travelBetween < tf_bot_min_teleport_travel.GetFloat() )
-					{
-						shouldBuildExit = false;
-					}
-				}
-			}
-
-			if ( shouldBuildExit )
-			{
-				// no exit yet - need to place one
-				// when we see the enemy, retreat to cover and build the exit there
-				if ( me->GetVisionInterface()->GetPrimaryKnownThreat( true ) )
-				{
-					if ( !me->m_Shared.InCond( TF_COND_INVULNERABLE ) && ShouldRetreat( me ) != ANSWER_NO )
-					{
-						Action< CTFBot > *nextActionWhenInCover = new CTFBotEngineerBuildTeleportExit;
-						return SuspendFor( new CTFBotRetreatToCover( nextActionWhenInCover ), "Retreating to a safe place to build my teleporter exit" );
-					}
-				}
-			}
-		}
-	}
-
-    // MVM defender Engineers: Place a teleporter exit near the sentry once we have one
-	if ( TFGameRules() && TFGameRules()->IsMannVsMachineMode() &&
-		 me->GetTeamNumber() == TF_TEAM_PVE_DEFENDERS )
-	{
-		CObjectTeleporter *pExit = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_EXIT );
-		CBaseObject *pSentry = me->GetObjectOfType( OBJ_SENTRYGUN );
-		CBaseObject *pDispenser = me->GetObjectOfType( OBJ_DISPENSER );
-
-		if ( !pExit && pSentry && pDispenser )
-		{
-			// We already have a sentry and dispenser up front, go place an exit nearby
-			// Note: Doesn't seem to work.
-			return SuspendFor( new CTFBotEngineerBuildTeleportExit, "Placing teleporter exit near sentry" );
 		}
 	}
 
@@ -663,6 +623,17 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 				return ChangeTo( new CTFBotEngineerBuilding( m_sentryBuildHint ), "Reached my precise build location" );
 			}
 
+			if ( PointInRespawnRoom( NULL, me->WorldSpaceCenter() ) )
+			{
+				m_fallBackTimer.Start( 1.0f );
+				return Continue();
+			}
+
+			if ( m_hasBuildSpot )
+			{
+				return ChangeTo( new CTFBotEngineerBuilding( m_sentryBuildLocation ), "Reached my build spot" );
+			}
+
 			return ChangeTo( new CTFBotEngineerBuilding, "Reached my build location" );
 		}
 
@@ -691,6 +662,11 @@ EventDesiredResult< CTFBot > CTFBotEngineerMoveToBuild::OnMoveToSuccess( CTFBot 
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotEngineerMoveToBuild::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
+	if ( m_hasBuildSpot )
+	{
+		me->m_lastEngineerBuildSpot = m_sentryBuildLocation;
+	}
+
 	SelectBuildLocation( me );
 
 	return TryContinue();

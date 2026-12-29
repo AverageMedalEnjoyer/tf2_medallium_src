@@ -30,6 +30,8 @@ private:
 	CHandle< CTFBotHintSentrygun > m_sentryBuildHint;
 	Vector m_sentryBuildLocation;
 
+	bool m_hasBuildSpot;
+
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
 
@@ -38,6 +40,7 @@ private:
 	void CollectBuildAreas( CTFBot *me );
 
 	void SelectBuildLocation( CTFBot *me );
+	Vector SelectMvMDefenderBuildLocation( CTFBot *me ) const;
 	CountdownTimer m_fallBackTimer;
 };
 

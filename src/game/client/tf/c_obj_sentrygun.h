@@ -104,6 +104,11 @@ public:
 
 	void			CheckNearMiss( Vector vecStart, Vector vecEnd );
 
+	int				GetAmmoShells( void ) const			{ return m_iAmmoShells; }
+	int				GetMaxAmmoShells( void ) const		{ return m_iMaxAmmoShells; }
+	int				GetAmmoRockets( void ) const		{ return m_iAmmoRockets; }
+	int				GetMaxAmmoRockets( void ) const		{ return SENTRYGUN_MAX_ROCKETS; }
+
 	// ITargetIDProvidesHint
 public:
 	virtual void	DisplayHintTo( C_BasePlayer *pPlayer );
