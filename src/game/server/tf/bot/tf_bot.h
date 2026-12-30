@@ -20,6 +20,7 @@
 #include "nav_entities.h"
 #include "utlstack.h"
 #include "bot/map_entities/tf_bot_generator.h"		// action point
+#include "dynamesh/dynamesh.h"
 
 #define TF_BOT_TYPE	1337
 
@@ -53,6 +54,7 @@ void ClaimEngineerBuildSpot( CTFBot *claimer, const Vector &origin );
 void ReleaseEngineerBuildSpotClaims( CTFBot *claimer );
 
 Vector GetBestEngineerObjectiveOrigin( CTFBot *me );
+Vector GetEngineerNestAnchor( CTFBot *me );
 
 //----------------------------------------------------------------------------
 // These must remain in sync with the bot_generator's spawnflags in tf.fgd:
@@ -92,6 +94,7 @@ public:
 	virtual void		FireGameEvent( IGameEvent *event );
 	virtual void		Event_Killed( const CTakeDamageInfo &info );
 	virtual void		PhysicsSimulate( void );
+	virtual void		Update( void ) OVERRIDE;
 	virtual void		Touch( CBaseEntity *pOther );
 	virtual void		AvoidPlayers( CUserCmd *pCmd );				// some game types allow players to pass through each other, this method pushes them apart
 	virtual void		UpdateOnRemove( void );
@@ -124,6 +127,17 @@ public:
 	DECLARE_INTENTION_INTERFACE( CTFBot );
 
 	virtual bool IsDormantWhenDead( void ) const;			// should this player-bot continue to update itself when dead (respawn logic, etc)
+
+	virtual void OnPathComputed( const PathFollower *path ) OVERRIDE;
+	virtual bool FollowDynamesh( PathFollower *path ) OVERRIDE;
+	virtual bool CanPathWithoutNav( const Vector &goal ) OVERRIDE;
+	bool UsesDynamesh( void ) const;
+	bool IsNearDynameshGap( void ) const					{ return m_isFollowingDynamesh && m_isNearDynameshGap; }
+	bool IsDynameshLow( void ) const						{ return m_isFollowingDynamesh && m_isDynameshLow; }
+	bool WasJustKilledNear( const Vector &pos ) const;
+	bool IsInClosedSpawnRoom( const CNavArea *area ) const;		// or an enemy one
+	bool ShouldLowerMinigun( void ) const					{ return m_lowerMinigunTimer.HasStarted() && !m_lowerMinigunTimer.IsElapsed(); }		// can't jump with it spun up
+	void SetCostRouteType( RouteType routeType )			{ m_costRouteType = routeType; }
 
 	virtual void OnWeaponFired( CBaseCombatCharacter *whoFired, CBaseCombatWeapon *weapon );		// when someone fires their weapon
 
@@ -631,8 +645,33 @@ public:
 	CUtlVector< BotLoadoutItem_t > vecSavedRandomLoadout;
 
 	Vector m_lastEngineerBuildSpot;
+	Vector m_engineerNestObjective;			// where the objective was when we made our nest
+	Vector m_engineerNestSpot;				// where we're moving our nest to, zero if we aren't
 
 private:
+	bool SteerByDynamesh( Vector *look = NULL, bool *isDeadEnd = NULL );
+	bool IsHeldUpOnDynamesh( const Vector &target );
+	void StopFollowingDynamesh( void );
+	bool GoForAir( void );
+	void KeepAfloat( void );
+
+	CDynameshRoute	m_dynaRoute;
+	Vector			m_dynaGoal;
+	CountdownTimer	m_dynaDeadEndTimer;
+	CountdownTimer	m_lowerMinigunTimer;
+	RouteType		m_costRouteType;
+	RouteType		m_dynaRouteType;
+	bool			m_isFollowingDynamesh;
+	bool			m_didAskDynamesh;
+	bool			m_isGoingForAir;
+	bool			m_isNearDynameshGap;
+	bool			m_isDynameshLow;
+	bool			m_isSwimming;
+	bool			m_canNavReachGoal;
+
+	Vector			m_deathSpot;
+	CountdownTimer	m_deathSpotTimer;
+
 	CTFBotLocomotion	*m_locomotor;
 	CTFBotBody			*m_body;
 	CTFBotVision		*m_vision;
@@ -1066,9 +1105,11 @@ public:
 	{
 		m_me = me;
 		m_routeType = routeType;
+		me->SetCostRouteType( routeType );
 		m_stepHeight = me->GetLocomotionInterface()->GetStepHeight();
 		m_maxJumpHeight = me->GetLocomotionInterface()->GetMaxJumpHeight();
 		m_maxDropHeight = me->GetLocomotionInterface()->GetDeathDropHeight();
+		m_isLeavingClosedRoom = me->IsInClosedSpawnRoom( me->GetLastKnownArea() );
 	}
 
 	virtual float operator()( CNavArea *baseArea, CNavArea *fromArea, const CNavLadder *ladder, const CFuncElevator *elevator, float length ) const
@@ -1106,6 +1147,11 @@ public:
 				{
 					return -1.0f;
 				}
+			}
+
+			if ( !m_isLeavingClosedRoom && m_me->IsInClosedSpawnRoom( area ) )
+			{
+				return -1.0f;
 			}
 
 			// compute distance traveled along path so far
@@ -1224,6 +1270,7 @@ public:
 	float m_stepHeight;
 	float m_maxJumpHeight;
 	float m_maxDropHeight;
+	bool m_isLeavingClosedRoom;
 };
 
 

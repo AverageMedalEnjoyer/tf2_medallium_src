@@ -532,6 +532,30 @@ void CNavMesh::AddNavArea( CNavArea *area )
 }
 
 //--------------------------------------------------------------------------------------------------------------
+void CNavMesh::AddAreas( const CUtlVector< CNavArea * > &areaVector )
+{
+	Extent extent;
+	extent.lo.Init( FLT_MAX, FLT_MAX, FLT_MAX );
+	extent.hi.Init( -FLT_MAX, -FLT_MAX, -FLT_MAX );
+	FOR_EACH_VEC( areaVector, i )
+	{
+		Extent areaExtent;
+		areaVector[i]->GetExtent( &areaExtent );
+		extent.Encompass( areaExtent );
+	}
+
+	AllocateGrid( extent.lo.x, extent.hi.x, extent.lo.y, extent.hi.y );
+	FOR_EACH_VEC( areaVector, i )
+	{
+		TheNavAreas.AddToTail( areaVector[i] );
+		AddNavArea( areaVector[i] );
+	}
+
+	m_isLoaded = true;
+	m_isAnalyzed = true;
+}
+
+//--------------------------------------------------------------------------------------------------------------
 /**
  * Remove an area from the mesh
  */

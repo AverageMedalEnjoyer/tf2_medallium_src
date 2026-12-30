@@ -76,6 +76,8 @@ END_SEND_TABLE()
 //-----------------------------------------------------------------------------
 CFuncRespawnRoom::CFuncRespawnRoom()
 {
+	m_nSpawnTeams = 0;
+	m_flNextSpawnLook = 0.0f;
 }
 
 //-----------------------------------------------------------------------------
@@ -294,6 +296,70 @@ void CFuncRespawnRoom::SetActive( bool bActive )
 bool CFuncRespawnRoom::GetActive() const
 {
 	return m_bActive;
+}
+
+static bool FindSpawnTeams( CFuncRespawnRoom *pRoom, int &nTeams )
+{
+	bool bHasSpawns = false;
+	for ( int i = 0; i < ITFTeamSpawnAutoList::AutoList().Count(); ++i )
+	{
+		CTFTeamSpawn *pSpawn = static_cast< CTFTeamSpawn* >( ITFTeamSpawnAutoList::AutoList()[i] );
+		if ( pSpawn->GetMatchSummaryType() != PlayerTeamSpawn_MatchSummary_None )
+			continue;
+		if ( !pRoom->PointIsWithin( pSpawn->GetAbsOrigin() ) && !pRoom->PointIsWithin( pSpawn->GetAbsOrigin() + Vector( 0, 0, 36 ) ) )
+			continue;
+
+		bHasSpawns = true;
+		if ( !pSpawn->IsDisabled() )
+			nTeams |= 1 << pSpawn->GetTeamNumber();
+	}
+	return bHasSpawns;
+}
+
+bool CFuncRespawnRoom::HasEnabledSpawn( int iTeam )
+{
+	if ( gpGlobals->curtime < m_flNextSpawnLook )
+		return ( m_nSpawnTeams & ( 1 << iTeam ) ) != 0;
+
+	m_flNextSpawnLook = gpGlobals->curtime + 1.0f;
+	m_nSpawnTeams = 0;
+	if ( !FindSpawnTeams( this, m_nSpawnTeams ) )
+	{
+		// a hallway or closet, goes with the room next to it
+		bool bFound = false;
+		Vector vecMins, vecMaxs;
+		CollisionProp()->WorldSpaceAABB( &vecMins, &vecMaxs );
+		for ( int i = 0; i < IFuncRespawnRoomAutoList::AutoList().Count(); ++i )
+		{
+			CFuncRespawnRoom *pRoom = static_cast< CFuncRespawnRoom* >( IFuncRespawnRoomAutoList::AutoList()[i] );
+			Vector vecRoomMins, vecRoomMaxs;
+			pRoom->CollisionProp()->WorldSpaceAABB( &vecRoomMins, &vecRoomMaxs );
+			if ( pRoom != this && pRoom->GetTeamNumber() == GetTeamNumber() && QuickBoxIntersectTest( vecMins - Vector( 16, 16, 16 ), vecMaxs + Vector( 16, 16, 16 ), vecRoomMins, vecRoomMaxs ) )
+				bFound |= FindSpawnTeams( pRoom, m_nSpawnTeams );
+		}
+		if ( !bFound )
+			m_nSpawnTeams = ( GetTeamNumber() == TEAM_UNASSIGNED ) ? ~0 : 1 << GetTeamNumber();
+	}
+	return ( m_nSpawnTeams & ( 1 << iTeam ) ) != 0;
+}
+
+bool PointInClosedRespawnRoom( const Vector &vecOrigin, int iTeam )
+{
+	if ( !TFGameRules() || TFGameRules()->RoundHasBeenWon() )
+		return false;
+
+	for ( int i = 0; i < IFuncRespawnRoomAutoList::AutoList().Count(); ++i )
+	{
+		CFuncRespawnRoom *pRoom = static_cast< CFuncRespawnRoom* >( IFuncRespawnRoomAutoList::AutoList()[i] );
+		if ( !pRoom->GetActive() || pRoom->m_bDisabled || pRoom->HasEnabledSpawn( iTeam ) )
+			continue;
+
+		Vector vecMins, vecMaxs;
+		pRoom->CollisionProp()->WorldSpaceAABB( &vecMins, &vecMaxs );
+		if ( QuickBoxIntersectTest( vecOrigin, vecOrigin, vecMins, vecMaxs ) && pRoom->PointIsWithin( vecOrigin ) )
+			return true;
+	}
+	return false;
 }
 
 //-----------------------------------------------------------------------------

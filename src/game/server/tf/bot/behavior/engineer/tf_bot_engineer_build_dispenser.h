@@ -9,6 +9,9 @@
 class CObjectSentrygun;
 
 
+bool SelectDispenserSpot( CTFBot *me, const Vector &sentryOrigin, const Vector &behind, Vector *spotOut );
+
+
 class CTFBotEngineerBuildDispenser : public Action< CTFBot >
 {
 public:
@@ -30,8 +33,6 @@ private:
 
 	bool m_hasBuildSpot;
 	Vector m_buildSpot;
-
-	bool SelectBuildSpot( CTFBot *me, CObjectSentrygun *mySentry );
 };
 
 

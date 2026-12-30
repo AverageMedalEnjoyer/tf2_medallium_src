@@ -219,8 +219,11 @@ public:
 
 	virtual void SetButtonScale( float forward, float right );
 
+	void SetMoveDirection( const Vector &direction, bool isExact );				// move this way for this tick, no matter where we look. Length is the fraction of our run speed.
+	void ClearMoveDirection( void )		{ m_moveTick = -1; }
+
 	//------------------------------------------------------------------------
-	// Event hooks into NextBot system 
+	// Event hooks into NextBot system
 	virtual int OnTakeDamage_Alive( const CTakeDamageInfo &info );
 	virtual int OnTakeDamage_Dying( const CTakeDamageInfo &info );
 	virtual void Event_Killed( const CTakeDamageInfo &info );
@@ -260,6 +263,9 @@ protected:
 	IntervalTimer m_burningTimer;		// how long since we were last burning
 	float m_forwardScale;
 	float m_rightScale;
+	Vector m_moveDirection;
+	int m_moveTick;
+	bool m_isMoveExact;
 	CHandle< CBaseEntity > m_spawnPointEntity;
 };
 
@@ -503,6 +509,14 @@ inline void NextBotPlayer< PlayerType >::SetButtonScale( float forward, float ri
 	m_buttonScaleTimer.Start( 0.01 );
 }
 
+template < typename PlayerType >
+inline void NextBotPlayer< PlayerType >::SetMoveDirection( const Vector &direction, bool isExact )
+{
+	m_moveDirection = direction;
+	m_isMoveExact = isExact;
+	m_moveTick = gpGlobals->tickcount;
+}
+
 
 
 //-----------------------------------------------------------------------------------------------------
@@ -544,6 +558,9 @@ inline void NextBotPlayer< PlayerType >::Spawn( void )
 	m_walkButtonTimer.Invalidate();
 	m_buttonScaleTimer.Invalidate();
 	m_forwardScale = m_rightScale = 0.04;
+	m_moveDirection = vec3_origin;
+	m_moveTick = -1;
+	m_isMoveExact = false;
 	m_burningTimer.Invalidate();
 
 	// reset first, because Spawn() may access various interfaces
@@ -706,6 +723,37 @@ inline void NextBotPlayer< PlayerType >::PhysicsSimulate( void )
 	{
 		forwardSpeed = mover->GetRunSpeed() * m_forwardScale;
 		strafeSpeed = mover->GetRunSpeed() * m_rightScale;
+	}
+
+	if ( m_moveTick == gpGlobals->tickcount )
+	{
+		Vector forward, right;
+		AngleVectors( QAngle( 0, this->EyeAngles().y, 0 ), &forward, &right, NULL );
+
+		// dodge to the sides of where we're going, never back
+		Vector dodge = m_isMoveExact ? vec3_origin : forwardSpeed * forward + strafeSpeed * right;
+		const float back = DotProduct( dodge, m_moveDirection );
+		if ( back < 0.0f )
+		{
+			dodge -= back / m_moveDirection.LengthSqr() * m_moveDirection;
+		}
+
+		const Vector move = m_moveDirection * mover->GetRunSpeed() + dodge;
+		forwardSpeed = DotProduct( move, forward );
+		strafeSpeed = DotProduct( move, right );
+		verticalSpeed += m_moveDirection.z * mover->GetRunSpeed();
+
+		if ( this->GetWaterLevel() >= WL_Waist )
+		{
+			// swimming goes where we look
+			const float pitch = DEG2RAD( clamp( AngleNormalize( this->EyeAngles().x ), -60.0f, 60.0f ) );
+			forwardSpeed /= cosf( pitch );
+			verticalSpeed += forwardSpeed * sinf( pitch );
+		}
+
+		inputButtons &= ~( IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT );
+		inputButtons |= ( forwardSpeed > 1.0f ) ? IN_FORWARD : ( forwardSpeed < -1.0f ) ? IN_BACK : 0;
+		inputButtons |= ( strafeSpeed > 1.0f ) ? IN_MOVERIGHT : ( strafeSpeed < -1.0f ) ? IN_MOVELEFT : 0;
 	}
 
 	if ( !NextBotPlayerMove.GetBool() )

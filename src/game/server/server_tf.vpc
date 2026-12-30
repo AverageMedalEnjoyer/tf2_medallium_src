@@ -632,6 +632,8 @@ $Project "Server (TF)"
 						$File	"tf\bot\behavior\engineer\tf_bot_engineer_build_dispenser.h"
 						$File	"tf\bot\behavior\engineer\tf_bot_engineer_building.cpp"
 						$File	"tf\bot\behavior\engineer\tf_bot_engineer_building.h"
+						$File	"tf\bot\behavior\engineer\tf_bot_engineer_relocate.cpp"
+						$File	"tf\bot\behavior\engineer\tf_bot_engineer_relocate.h"
 					}
 
 					$Folder	"Medic"
@@ -753,6 +755,27 @@ $Project "Server (TF)"
 				$File	"tf\bot\tf_bot_squad.h"
 				$File	"tf\bot\tf_bot_locomotion.cpp"
 				$File	"tf\bot\tf_bot_locomotion.h"
+				$File	"tf\bot\tf_bot_dynamesh.cpp"
+				$File	"tf\bot\tf_bot_dynamesh_areas.cpp"
+			}
+
+			$Folder	"Dynamesh"
+			{
+				$File	"dynamesh\dynamesh.cpp"
+				$File	"dynamesh\dynamesh.h"
+				$File	"dynamesh\dynamesh_areas.cpp"
+				$File	"dynamesh\dynamesh_debug.cpp"
+				$File	"dynamesh\dynamesh_grid.cpp"
+				$File	"dynamesh\dynamesh_internal.h"
+				$File	"dynamesh\dynamesh_perch.cpp"
+				$File	"dynamesh\dynamesh_probe.cpp"
+				$File	"dynamesh\dynamesh_reach.cpp"
+				$File	"dynamesh\dynamesh_route.cpp"
+				$File	"dynamesh\dynamesh_scan.cpp"
+				$File	"dynamesh\dynamesh_search.cpp"
+				$File	"dynamesh\dynamesh_shape.cpp"
+				$File	"dynamesh\dynamesh_update.cpp"
+				$File	"$SRCDIR\game\shared\dynamesh\dynamesh_shared.h"
 			}
 			
 			$Folder "NavMesh"

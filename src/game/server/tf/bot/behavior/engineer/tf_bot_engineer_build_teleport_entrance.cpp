@@ -11,6 +11,7 @@
 #include "bot/tf_bot.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_entrance.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
+#include "bot/behavior/engineer/tf_bot_engineer_relocate.h"
 #include "bot/behavior/tf_bot_get_ammo.h"
 
 extern ConVar tf_bot_path_lookahead_range;
@@ -21,6 +22,7 @@ ConVar tf_bot_teleport_build_surface_normal_limit( "tf_bot_teleport_build_surfac
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotEngineerBuildTeleportEntrance::OnStart( CTFBot *me, Action< CTFBot > *priorAction )
 {
+	m_canMoveEntrance = true;
 	return Continue();
 }
 
@@ -40,7 +42,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildTeleportEntrance::Update( CTFBot *me, 
 
 	if ( !myArea )
 	{
-		return Done( "No nav mesh!" );
+		return Continue();
 	}
 
 	if ( myArea->GetIncursionDistance( me->GetTeamNumber() ) > tf_bot_max_teleport_entrance_travel.GetFloat() )
@@ -57,6 +59,22 @@ ActionResult< CTFBot >	CTFBotEngineerBuildTeleportEntrance::Update( CTFBot *me, 
 	CBaseObject	*myTeleportEntrance = me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_ENTRANCE );
 	if ( myTeleportEntrance )
 	{
+		Vector betterSpot;
+		if ( m_canMoveEntrance && FindBetterTeleportEntranceSpot( me, &betterSpot ) )
+		{
+			m_canMoveEntrance = false;
+
+			const float justOutsideRange = 1500.0f;
+			if ( me->IsRangeLessThan( myTeleportEntrance, justOutsideRange ) )
+			{
+				return SuspendFor( new CTFBotEngineerMoveBuilding( myTeleportEntrance, betterSpot, 0.0f ), "Moving my Teleporter Entrance closer to our spawn" );
+			}
+
+			// we don't spawn there anymore
+			myTeleportEntrance->DetonateObject();
+			return Continue();
+		}
+
 		// successfully built
 		return ChangeTo( new CTFBotEngineerMoveToBuild, "Teleport entrance built" );
 	}

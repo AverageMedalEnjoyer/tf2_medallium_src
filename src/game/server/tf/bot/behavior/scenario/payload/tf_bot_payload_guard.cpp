@@ -230,6 +230,9 @@ public:
 	{
 		CTFNavArea *area = (CTFNavArea *)baseArea;
 
+		if ( m_me->IsInClosedSpawnRoom( area ) )
+			return true;
+
 		// TODO: only use areas that are at/farther along than the payload
 
 		trace_t trace;

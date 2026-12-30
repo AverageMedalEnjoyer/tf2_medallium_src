@@ -109,7 +109,7 @@ public:
 	// return true if 'adjArea' should be included in the ongoing search
 	virtual bool ShouldSearch( CNavArea *adjArea, CNavArea *currentArea, float travelDistanceSoFar ) 
 	{
-		if ( travelDistanceSoFar > tf_bot_retreat_to_cover_range.GetFloat() )
+		if ( travelDistanceSoFar > tf_bot_retreat_to_cover_range.GetFloat() || m_me->IsInClosedSpawnRoom( adjArea ) )
 			return false;
 
 		// allow falling off ledges, but don't jump up - too slow

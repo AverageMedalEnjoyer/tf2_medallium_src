@@ -33,7 +33,7 @@ public:
 		CBaseEntity *candidate = const_cast< CBaseEntity * >( constCandidate );
 
 		CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( candidate->WorldSpaceCenter() );
-		if ( !area )
+		if ( !area || m_me->IsInClosedSpawnRoom( area ) )
 			return false;
 
 		CClosestTFPlayer close( candidate );

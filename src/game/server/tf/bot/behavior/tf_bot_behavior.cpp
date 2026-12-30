@@ -1633,7 +1633,7 @@ void CTFBotMainAction::FireWeaponAtEnemy( CTFBot *me )
 	if ( me->HasAttribute( CTFBot::IGNORE_ENEMIES ) )
 		return;
 
-	if ( me->m_Shared.InCond( TF_COND_TAUNTING ) )
+	if ( me->m_Shared.InCond( TF_COND_TAUNTING ) || me->ShouldLowerMinigun() )
 		return;
 
 	if ( !tf_bot_fire_weapon_allowed.GetBool() )

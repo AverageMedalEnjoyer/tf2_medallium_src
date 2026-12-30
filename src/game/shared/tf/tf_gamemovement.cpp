@@ -2251,8 +2251,16 @@ bool CTraceFilterObject::ShouldHitEntity( IHandleEntity *pHandleEntity, int cont
 
 					if ( bHitObjectType )
 					{
-						// engineer bots not blocked by sentries or dispensers
-						return false;
+						// engineer bots not blocked by sentries or dispensers, unless they can find their way around them
+						CTFBot *pBot = static_cast< CTFBot * >( pOwner );
+						if ( pObject->GetType() != OBJ_SENTRYGUN || !pBot->UsesDynamesh() )
+							return false;
+
+						Vector vecMins, vecMaxs, vecObjectMins, vecObjectMaxs;
+						pBot->CollisionProp()->WorldSpaceAABB( &vecMins, &vecMaxs );
+						pObject->CollisionProp()->WorldSpaceAABB( &vecObjectMins, &vecObjectMaxs );
+						const Vector vecTouching( 1, 1, 1 );
+						return !QuickBoxIntersectTest( vecMins + vecTouching, vecMaxs - vecTouching, vecObjectMins, vecObjectMaxs );
 					}
 				}
 #endif

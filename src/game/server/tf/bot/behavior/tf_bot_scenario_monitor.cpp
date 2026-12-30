@@ -304,13 +304,20 @@ Action< CTFBot > *CTFBotScenarioMonitor::DesiredScenarioAndClassAction( CTFBot *
 	}
 	else if ( TFGameRules()->GetGameType() == TF_GAMETYPE_ESCORT )
 	{
+		bool isPushing = ( me->GetTeamNumber() == TF_TEAM_BLUE );
+		if ( TFGameRules()->HasMultipleTrains() )
+		{
+			// Payload Race, most of us push our cart while the rest hold back theirs
+			isPushing = ( me->entindex() % 3 ) != 0;
+		}
+
 		// push the cart
-		if ( me->GetTeamNumber() == TF_TEAM_BLUE )
+		if ( isPushing )
 		{
 			// blu is pushing
 			return new CTFBotPayloadPush;
 		}
-		else if ( me->GetTeamNumber() == TF_TEAM_RED )
+		else
 		{
 			// red is blocking
 			return new CTFBotPayloadGuard;
@@ -409,7 +416,9 @@ ActionResult< CTFBot >	CTFBotScenarioMonitor::Update( CTFBot *me, float interval
 		if ( flag )
 		{
 			CTFPlayer *carrier = ToTFPlayer( flag->GetOwnerEntity() );
-			if ( carrier )
+			const float nearRange = 1000.0f;
+			const bool isHoldingPosition = !TFGameRules()->IsMannVsMachineMode() && ( me->IsPlayerClass( TF_CLASS_ENGINEER ) || me->IsPlayerClass( TF_CLASS_SNIPER ) );
+			if ( carrier || ( isHoldingPosition && ( flag->IsHome() || me->IsRangeGreaterThan( flag, nearRange ) ) ) )
 			{
 				m_lostFlagTimer.Invalidate();
 			}

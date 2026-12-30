@@ -270,6 +270,7 @@ public:
 	
 	virtual void PreLoadAreas( int nAreas ) {}
 	virtual CNavArea *CreateArea( void ) const;							// CNavArea factory
+	void AddAreas( const CUtlVector< CNavArea * > &areaVector );		// fill an empty mesh
 	virtual void DestroyArea( CNavArea * ) const;
 	virtual HidingSpot *CreateHidingSpot( void ) const;					// Hiding Spot factory
 

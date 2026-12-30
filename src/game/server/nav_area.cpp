@@ -5707,6 +5707,16 @@ bool CNavArea::IsPartiallyVisible( const Vector &eye, const CBaseEntity *ignore 
 
 
 //--------------------------------------------------------------------------------------------------------
+void CNavArea::AddVisibleArea( CNavArea *area, bool isCompletelyVisible )
+{
+	AreaBindInfo info;
+	info.area = area;
+	info.attributes = isCompletelyVisible ? ( POTENTIALLY_VISIBLE | COMPLETELY_VISIBLE ) : POTENTIALLY_VISIBLE;
+	m_potentiallyVisibleAreas.AddToTail( info );
+}
+
+
+//--------------------------------------------------------------------------------------------------------
 bool CNavArea::IsPotentiallyVisible( const CNavArea *viewedArea ) const
 {
 	VPROF_BUDGET( "CNavArea::IsPotentiallyVisible", "NextBot" );

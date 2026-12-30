@@ -56,11 +56,15 @@ public:
 	void	SetActive( bool bActive );
 	bool	GetActive() const;
 
+	bool	HasEnabledSpawn( int iTeam );
+
 	void	AddVisualizer( CFuncRespawnRoomVisualizer *pViz );
 	
 private:
 	bool	m_bActive;
 	int		m_iOriginalTeam;
+	int		m_nSpawnTeams;
+	float	m_flNextSpawnLook;
 
 	CUtlVector< CHandle<CFuncRespawnRoomVisualizer> >	m_hVisualizers;
 };
@@ -69,6 +73,9 @@ private:
 // Is a given point contained within a respawn room?
 //-----------------------------------------------------------------------------
 bool PointInRespawnRoom( const CBaseEntity *pEntity, const Vector &vecOrigin, bool bTouching_SameTeamOnly = false );
+
+// in a respawn room where this team can't spawn right now
+bool PointInClosedRespawnRoom( const Vector &vecOrigin, int iTeam );
 
 bool PointsCrossRespawnRoomVisualizer( const Vector& vecStart, const Vector &vecEnd, int nTeamToIgnore = TEAM_UNASSIGNED );
 #endif // FUNC_RESPAWNROOM_H

@@ -667,6 +667,23 @@ bool FindNearestUsableEngineerBuildSpot( CTFBot *me, const Vector &objective, Ve
 }
 
 // ----------------------------------------------------------------------
+// Where to build around. The next checkpoint is too deep in enemy territory for those pushing the cart.
+Vector GetEngineerNestAnchor( CTFBot *me )
+{
+	const float maxAheadOfCart = 1500.0f;
+
+	const Vector objective = GetBestEngineerObjectiveOrigin( me );
+	if ( TFGameRules()->GetGameType() == TF_GAMETYPE_ESCORT && me->GetTeamNumber() == TF_TEAM_BLUE )
+	{
+		CTeamTrainWatcher *trainWatcher = TFGameRules()->GetPayloadToPush( me->GetTeamNumber() );
+		CBaseEntity *cart = trainWatcher ? trainWatcher->GetTrainEntity() : NULL;
+		if ( cart && ( cart->GetAbsOrigin() - objective ).IsLengthGreaterThan( maxAheadOfCart ) )
+			return cart->GetAbsOrigin();
+	}
+	return objective;
+}
+
+//---------------------------------------------------------------------------------------------
 Vector GetBestEngineerObjectiveOrigin( CTFBot *me )
 {
 	const int myTeam = me->GetTeamNumber();
@@ -2214,6 +2231,11 @@ CTFBot::CTFBot()
 	ALLOCATE_INTENTION_INTERFACE( CTFBot );
 	iOldClassIndex = 0;
 
+	m_dynaGoal = vec3_origin;
+	m_costRouteType = m_dynaRouteType = DEFAULT_ROUTE;
+	m_isFollowingDynamesh = m_didAskDynamesh = m_isGoingForAir = m_isDynameshLow = m_isNearDynameshGap = m_canNavReachGoal = false;
+	m_deathSpotTimer.Invalidate();
+
 	m_spawnArea = NULL;
 	m_weaponRestrictionFlags = 0;
 	m_attributeFlags = 0;
@@ -2223,6 +2245,8 @@ CTFBot::CTFBot()
 	m_enemySentry = NULL;
 	m_spotWhereEnemySentryLastInjuredMe = vec3_origin;
 	m_lastEngineerBuildSpot = vec3_origin;
+	m_engineerNestObjective = vec3_origin;
+	m_engineerNestSpot = vec3_origin;
 	m_isLookingAroundForEnemies = true;
 	m_behaviorFlags = 0;
 	m_attentionFocusEntity = NULL;
@@ -2302,6 +2326,16 @@ CTFBot::~CTFBot()
 void CTFBot::Spawn()
 {
 	BaseClass::Spawn();
+
+	m_dynaRoute.Clear();
+	m_isFollowingDynamesh = false;
+	m_isSwimming = false;
+
+	if ( GetObjectCount() == 0 )
+	{
+		m_engineerNestObjective = vec3_origin;
+		m_engineerNestSpot = vec3_origin;
+	}
 
 	int newClass = GetPlayerClass()->GetClassIndex();
 
@@ -2403,6 +2437,12 @@ void CTFBot::ReEvaluateCurrentClass( void )
 //-----------------------------------------------------------------------------------------------------
 void CTFBot::PhysicsSimulate( void )
 {
+	if ( m_isFollowingDynamesh && ( !IsAlive() || !SteerByDynamesh() ) )
+	{
+		StopFollowingDynamesh();
+	}
+	KeepAfloat();
+
 	BaseClass::PhysicsSimulate();
 
 	UpdateEmotions();
@@ -2699,8 +2739,10 @@ void CTFBot::StartCombatStrafe()
 					MASK_SOLID_BRUSHONLY, this, COLLISION_GROUP_NONE, &trRight );
 
 	const ILocomotion *mover = GetLocomotionInterface();
-	const bool bLeftOpen = trLeft.fraction >= 0.5f && !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() - vecRight * 100.0f );
-	const bool bRightOpen = trRight.fraction >= 0.5f && !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() + vecRight * 100.0f );
+	const bool bUseMesh = UsesDynamesh() && Dynamesh_IsComplete() && mover->IsOnGround();
+	vecRight.z = 0.0f;
+	const bool bLeftOpen = trLeft.fraction >= 0.5f && ( bUseMesh ? Dynamesh_CanWalkStraight( GetAbsOrigin(), GetAbsOrigin() - vecRight * 80.0f ) : !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() - vecRight * 100.0f ) );
+	const bool bRightOpen = trRight.fraction >= 0.5f && ( bUseMesh ? Dynamesh_CanWalkStraight( GetAbsOrigin(), GetAbsOrigin() + vecRight * 80.0f ) : !mover->HasPotentialGap( GetAbsOrigin(), GetAbsOrigin() + vecRight * 100.0f ) );
 
 	m_combatStrafeCooldownTimer.Start( RandomFloat( 0.35f, 0.80f ) );
 
@@ -2724,7 +2766,7 @@ void CTFBot::StartCombatStrafe()
 //-----------------------------------------------------------------------------------------------------
 void CTFBot::DoCombatJump()
 {
-	if ( GetGroundEntity() == NULL )
+	if ( GetGroundEntity() == NULL || IsNearDynameshGap() )
 		return;
 
 	PressJumpButton( 0.1f );
@@ -2835,6 +2877,9 @@ void CTFBot::UpdateCombatMovement()
 //-----------------------------------------------------------------------------------------------------
 void CTFBot::PressDoubleJump( int direction )
 {
+	if ( IsNearDynameshGap() )
+		return;
+
 	PressJumpButton( 0.1f );
 
 	if ( direction < 0 )
@@ -3502,6 +3547,16 @@ void CTFBot::FireGameEvent( IGameEvent *event )
 //-----------------------------------------------------------------------------------------------------
 void CTFBot::Event_Killed( const CTakeDamageInfo &info )
 {
+	if ( info.GetAttacker() && !info.GetAttacker()->IsPlayer() && ( info.GetDamageType() & DMG_FALL || info.GetAttacker()->IsBSPModel() ) )
+	{
+		m_dynaRoute.Died();
+	}
+	else if ( info.GetAttacker() && info.GetAttacker()->GetTeamNumber() == GetEnemyTeam( GetTeamNumber() ) )
+	{
+		m_deathSpot = GetAbsOrigin();
+		m_deathSpotTimer.Start( 45.0f );
+	}
+
 	BaseClass::Event_Killed( info );
 
     m_hKiller = info.GetAttacker();
@@ -4956,7 +5011,7 @@ public:
 				continue;
 
 			CTFNavArea *enemyArea = (CTFNavArea *)enemy->GetLastKnownArea();
-			if ( enemyArea->IsCompletelyVisible( area ) )
+			if ( enemyArea->IsCompletelyVisible( area ) && !PointInClosedRespawnRoom( area->GetCenter() + Vector( 0, 0, 18 ), GetEnemyTeam( m_enemyTeamIndex ) ) )
 			{
 				// nearby area from which we can see the enemy team
 				m_vantageArea = area;

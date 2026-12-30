@@ -206,7 +206,7 @@ bool CTFBotSpyHide::FindHidingSpot( CTFBot *me )
 	{
 		CTFNavArea *area = (CTFNavArea *)nearbyVector[i];
 
-		if ( area->GetHidingSpots()->Count() <= 0 )
+		if ( area->GetHidingSpots()->Count() <= 0 || me->IsInClosedSpawnRoom( area ) )
 		{
 			continue;
 		}

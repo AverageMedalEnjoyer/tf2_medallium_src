@@ -21,6 +21,7 @@ bool IsSentryInTrouble( CObjectSentrygun *sentry );
 bool IsBuildingDamaged( CBaseObject *building );
 
 bool DropToGround( Vector *pos );
+float ComputeSentryYaw( CTFBot *me, const Vector &spot );
 bool IsBuildingSpaceClear( CTFBot *me, int objectType, const Vector &ground );
 
 bool IsInBlueprintRange( CTFBot *me, const Vector &spot );
@@ -65,6 +66,9 @@ private:
 	int m_sentryTriesLeft;
 
 	CountdownTimer m_territoryRangeTimer;
+	CountdownTimer m_relocateTimer;
+	CountdownTimer m_strayTimer;
+	CountdownTimer m_entranceTimer;
 	bool m_isSentryOutOfPosition;
 	bool CheckIfSentryIsOutOfPosition( CTFBot *me ) const;
 

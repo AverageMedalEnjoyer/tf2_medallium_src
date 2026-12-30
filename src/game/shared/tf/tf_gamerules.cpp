@@ -21418,6 +21418,18 @@ const CUtlVector< CHandle< CBaseEntity > > &CTFGameRules::GetAmmoEntityVector( v
 //-----------------------------------------------------------------------------
 // Purpose: Return the Payload cart the given team needs to push to win, or NULL if none currently exists
 //-----------------------------------------------------------------------------
+static CTeamTrainWatcher *FindPayloadOfTeam( int team )
+{
+	CTeamTrainWatcher *watcher = NULL;
+	while( ( watcher = dynamic_cast< CTeamTrainWatcher * >( gEntList.FindEntityByClassname( watcher, "team_train_watcher" ) ) ) != NULL )
+	{
+		if ( !watcher->IsDisabled() && watcher->GetTeamNumber() == team )
+			return watcher;
+	}
+	return NULL;
+}
+
+
 CHandle< CTeamTrainWatcher > CTFGameRules::GetPayloadToPush( int pushingTeam ) const
 {
 	if ( TFGameRules()->GetGameType() != TF_GAMETYPE_ESCORT )
@@ -21430,7 +21442,7 @@ CHandle< CTeamTrainWatcher > CTFGameRules::GetPayloadToPush( int pushingTeam ) c
 			// find our cart!
 			if ( TFGameRules()->HasMultipleTrains() )
 			{
-				// find the red cart
+				m_redPayloadToPush = FindPayloadOfTeam( TF_TEAM_RED );
 			}
 			else
 			{
@@ -21448,7 +21460,7 @@ CHandle< CTeamTrainWatcher > CTFGameRules::GetPayloadToPush( int pushingTeam ) c
 		{
 			if ( TFGameRules()->HasMultipleTrains() )
 			{
-				// find the blue cart
+				m_bluePayloadToPush = FindPayloadOfTeam( TF_TEAM_BLUE );
 			}
 			else
 			{
@@ -21487,7 +21499,7 @@ CHandle< CTeamTrainWatcher > CTFGameRules::GetPayloadToBlock( int blockingTeam )
 			// find our cart!
 			if ( TFGameRules()->HasMultipleTrains() )
 			{
-				// find the red cart
+				m_redPayloadToBlock = FindPayloadOfTeam( TF_TEAM_BLUE );
 			}
 			else
 			{
@@ -21513,7 +21525,7 @@ CHandle< CTeamTrainWatcher > CTFGameRules::GetPayloadToBlock( int blockingTeam )
 		{
 			if ( TFGameRules()->HasMultipleTrains() )
 			{
-				// find the blue cart
+				m_bluePayloadToBlock = FindPayloadOfTeam( TF_TEAM_RED );
 			}
 			else
 			{

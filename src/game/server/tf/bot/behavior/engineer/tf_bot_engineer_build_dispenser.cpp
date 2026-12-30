@@ -80,7 +80,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildDispenser::Update( CTFBot *me, float i
 
 		m_searchTimer.Start( 0.5f );
 
-		if ( !SelectBuildSpot( me, mySentry ) )
+		if ( !SelectDispenserSpot( me, mySentry->GetAbsOrigin(), -mySentry->BodyDirection2D(), &m_buildSpot ) )
 		{
 			return Done( "No room for a Dispenser" );
 		}
@@ -129,7 +129,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildDispenser::Update( CTFBot *me, float i
 
 
 //---------------------------------------------------------------------------------------------
-bool CTFBotEngineerBuildDispenser::SelectBuildSpot( CTFBot *me, CObjectSentrygun *mySentry )
+bool SelectDispenserSpot( CTFBot *me, const Vector &sentryOrigin, const Vector &behind, Vector *spotOut )
 {
 	const float tooClose = 100.0f;
 	const float minBehind = 150.0f;
@@ -137,15 +137,11 @@ bool CTFBotEngineerBuildDispenser::SelectBuildSpot( CTFBot *me, CObjectSentrygun
 	const float tooFar = maxBehind + 40.0f;
 	const float idealBehind = RandomFloat( minBehind, maxBehind );
 
-	const Vector sentryOrigin = mySentry->GetAbsOrigin();
-	const Vector behind = -mySentry->BodyDirection2D();
-
 	const float searchRange = 400.0f;
 	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
 	CUtlVector< CNavArea * > nearbyVector;
 
-	mySentry->UpdateLastKnownArea();
-	CollectSurroundingAreas( &nearbyVector, mySentry->GetLastKnownArea(), searchRange, stepHeight, stepHeight );
+	CollectSurroundingAreas( &nearbyVector, TheNavMesh->GetNearestNavArea( sentryOrigin ), searchRange, stepHeight, stepHeight );
 
 	bool hasRearSpot = false;
 	bool hasAnySpot = false;
@@ -185,13 +181,13 @@ bool CTFBotEngineerBuildDispenser::SelectBuildSpot( CTFBot *me, CObjectSentrygun
 			{
 				hasRearSpot = true;
 				bestRearScore = score;
-				m_buildSpot = spot;
+				*spotOut = spot;
 			}
 			else
 			{
 				hasAnySpot = true;
 				bestBehindDistance = behindDistance;
-				m_buildSpot = spot;
+				*spotOut = spot;
 			}
 		}
 	}

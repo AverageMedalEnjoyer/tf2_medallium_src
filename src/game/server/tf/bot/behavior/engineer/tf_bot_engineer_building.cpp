@@ -17,6 +17,7 @@
 #include "bot/tf_bot.h"
 #include "bot/behavior/engineer/tf_bot_engineer_building.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
+#include "bot/behavior/engineer/tf_bot_engineer_relocate.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_exit.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_sentrygun.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_dispenser.h"
@@ -29,6 +30,7 @@
 
 ConVar tf_bot_engineer_retaliate_range( "tf_bot_engineer_retaliate_range", "750", FCVAR_CHEAT, "If attacker who destroyed sentry is closer than this, attack. Otherwise, retreat" );
 ConVar tf_bot_engineer_exit_near_sentry_range( "tf_bot_engineer_exit_near_sentry_range", "2500", FCVAR_CHEAT, "Maximum travel distance between a bot's Sentry gun and its Teleporter Exit" );
+ConVar tf_bot_engineer_max_carry_range( "tf_bot_engineer_max_carry_range", "5000", FCVAR_CHEAT, "If a building is farther from an Engineer bot's nest than this, destroy it instead of fetching it" );
 ConVar tf_bot_engineer_max_sentry_travel_distance_to_point( "tf_bot_engineer_max_sentry_travel_distance_to_point", "2500", FCVAR_CHEAT, "Maximum travel distance between a bot's Sentry gun and the currently contested point" );
 
 extern ConVar tf_bot_path_lookahead_range;
@@ -137,7 +139,15 @@ bool IsInBlueprintRange( CTFBot *me, const Vector &spot )
 CTFWeaponBuilder *HoldBlueprintOver( CTFBot *me, int objectType, int objectMode, const Vector &spot )
 {
 	CTFWeaponBuilder *toolbox = dynamic_cast< CTFWeaponBuilder * >( me->GetActiveTFWeapon() );
-	if ( !toolbox || toolbox->GetType() != objectType || (int)toolbox->m_iObjectMode != objectMode || toolbox->m_hObjectBeingBuilt == NULL )
+	if ( me->m_Shared.IsCarryingObject() )
+	{
+		if ( !toolbox || toolbox->m_hObjectBeingBuilt == NULL || toolbox->m_hObjectBeingBuilt.Get() != me->m_Shared.GetCarriedObject() )
+		{
+			me->Weapon_Switch( me->Weapon_OwnsThisID( TF_WEAPON_BUILDER ) );
+			return NULL;
+		}
+	}
+	else if ( !toolbox || toolbox->GetType() != objectType || (int)toolbox->m_iObjectMode != objectMode || toolbox->m_hObjectBeingBuilt == NULL )
 	{
 		me->StartBuildingObjectOfType( objectType, objectMode );
 		return NULL;
@@ -183,7 +193,7 @@ CTFWeaponBuilder *HoldBlueprintOver( CTFBot *me, int objectType, int objectMode,
 
 
 //---------------------------------------------------------------------------------------------
-static float ComputeSentryYaw( CTFBot *me, const Vector &spot )
+float ComputeSentryYaw( CTFBot *me, const Vector &spot )
 {
 	Vector to = GetBestEngineerObjectiveOrigin( me ) - spot;
 
@@ -274,6 +284,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::OnStart( CTFBot *me, Action< CTFB
 
 	m_territoryRangeTimer.Invalidate();
 	m_isSentryOutOfPosition = false;
+	m_relocateTimer.Start( 15.0f );
 
 	m_workTarget = NULL;
 	m_wasInCombat = false;
@@ -548,6 +559,11 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 
 	me->StartLookingAroundForEnemies();
 
+	if ( me->m_Shared.IsCarryingObject() )
+	{
+		return SuspendFor( new CTFBotEngineerMoveBuilding( me->m_Shared.GetCarriedObject(), m_sentrySpot, m_sentryYaw ), "Putting down what I'm carrying" );
+	}
+
 	if ( m_sentryBuildHint != NULL && !m_sentryBuildHint->IsEnabled() )
 	{
 		m_sentryBuildHint = NULL;
@@ -580,6 +596,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 		}
 
 		--m_sentryTriesLeft;
+		me->m_engineerNestObjective = vec3_origin;
 
 		if ( m_sentryBuildHint != NULL )
 		{
@@ -599,61 +616,71 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 	m_hasPreciseSentrySpot = true;
 	m_sentryTriesLeft = MaxPlacementAttempts;
 
-	// periodically check that our Sentry is still near the contested point
+	// take our nest along when the objective moves
 	if ( m_sentryBuildHint == NULL || !m_sentryBuildHint->IsSticky() )
 	{
-		if ( !m_isSentryOutOfPosition && m_territoryRangeTimer.IsElapsed() )
+		if ( m_territoryRangeTimer.IsElapsed() )
 		{
-			m_territoryRangeTimer.Start( RandomFloat( 3.0f, 5.0f ) );
+			m_territoryRangeTimer.Start( RandomFloat( 1.0f, 2.0f ) );
 
-			m_isSentryOutOfPosition = CheckIfSentryIsOutOfPosition( me );
+			const bool isNearObjective = ( m_sentrySpot - GetBestEngineerObjectiveOrigin( me ) ).IsLengthLessThan( SENTRY_MAX_RANGE );
+			m_isSentryOutOfPosition = !isNearObjective && ( IsEngineerNestOutOfPosition( me, m_sentrySpot ) || CheckIfSentryIsOutOfPosition( me ) );
 		}
 
-		if ( m_isSentryOutOfPosition )
+		const float quietTime = 4.0f;
+		if ( m_isSentryOutOfPosition && !isInDanger && m_relocateTimer.IsElapsed() && mySentry->GetTimeSinceLastFired() > quietTime )
 		{
-			// the point has moved, only keep sentry as long as it keeps attacking
-			if ( mySentry->GetTimeSinceLastFired() > 10.0f )
+			// if we built here because of a hint, disable that hint so we don't use it and rebuild here again
+			if ( m_sentryBuildHint != NULL )
 			{
-				mySentry->DetonateObject();
+				inputdata_t dummy;
+				m_sentryBuildHint->InputDisable( dummy );
 
-				// if we built here because of a hint, disable that hint so we don't use it and rebuild here again
-				if ( m_sentryBuildHint != NULL )
-				{
-					inputdata_t dummy;
-					m_sentryBuildHint->InputDisable( dummy );
-
-					m_sentryBuildHint = NULL;
-				}
-
-				if ( myDispenser )
-				{
-					myDispenser->DetonateObject();
-				}
-
-				if ( myTeleportExit )
-				{
-					myTeleportExit->DetonateObject();
-				}
-
-				me->SpeakConceptIfAllowed( MP_CONCEPT_PLAYER_MOVEUP );
-
-				return ChangeTo( new CTFBotEngineerMoveToBuild, "Need to move my gear closer to the point!" );
+				m_sentryBuildHint = NULL;
 			}
+
+			return ChangeTo( new CTFBotEngineerMoveToBuild( true ), "Need to move my gear closer to the point!" );
+		}
+	}
+
+	if ( m_entranceTimer.IsElapsed() )
+	{
+		m_entranceTimer.Start( 5.0f );
+
+		Vector entranceSpot;
+		if ( !isInDanger && ShouldCarryTeleportEntrance( me, &entranceSpot ) )
+		{
+			m_entranceTimer.Start( 60.0f );
+			return SuspendFor( new CTFBotEngineerMoveBuilding( myTeleportEntrance, entranceSpot, 0.0f ), "Moving my Teleporter Entrance closer to our spawn" );
 		}
 	}
 
 	// @TODO: Flag hint-built entities for a larger range
 	const float maxSeparation = 500.0f;
-	if ( myDispenser )
+	const float maxExitSeparation = 1000.0f;
+	CBaseObject *stray = NULL;
+	if ( myDispenser && ( m_sentrySpot - myDispenser->GetAbsOrigin() ).IsLengthGreaterThan( maxSeparation ) )
 	{
-		if ( ( mySentry->GetAbsOrigin() - myDispenser->GetAbsOrigin() ).IsLengthGreaterThan( maxSeparation ) )
-		{
-			myDispenser->DestroyObject();
-			myDispenser = NULL;
-		}
+		stray = myDispenser;
+	}
+	else if ( myDispenser && myTeleportExit && m_sentryBuildHint == NULL && ( m_sentrySpot - myTeleportExit->GetAbsOrigin() ).IsLengthGreaterThan( maxExitSeparation ) )
+	{
+		stray = myTeleportExit;
 	}
 
-	const bool canStartBuilding = !isInDanger && !mySentry->IsBuilding() && !IsSentryInTrouble( mySentry );
+	if ( stray && !isInDanger && !IsSentryInTrouble( mySentry ) && !mySentry->IsBuilding() )
+	{
+		if ( ( m_sentrySpot - stray->GetAbsOrigin() ).IsLengthGreaterThan( tf_bot_engineer_max_carry_range.GetFloat() ) || ( m_strayTimer.HasStarted() && !m_strayTimer.IsElapsed() ) )
+		{
+			stray->DetonateObject();
+			return Continue();
+		}
+
+		m_strayTimer.Start( 90.0f );
+		return SuspendFor( new CTFBotEngineerMoveBuilding( stray, m_sentrySpot, m_sentryYaw ), "Fetching a building that's too far from my Sentry" );
+	}
+
+	const bool canStartBuilding = !isInDanger && !m_isSentryOutOfPosition && !mySentry->IsBuilding() && !IsSentryInTrouble( mySentry );
 
 	if ( myDispenser )
 	{

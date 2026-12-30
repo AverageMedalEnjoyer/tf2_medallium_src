@@ -14,6 +14,7 @@
 #include "bot/behavior/engineer/tf_bot_engineer_build.h"
 #include "bot/behavior/engineer/tf_bot_engineer_move_to_build.h"
 #include "bot/behavior/engineer/tf_bot_engineer_building.h"
+#include "bot/behavior/engineer/tf_bot_engineer_relocate.h"
 #include "bot/map_entities/tf_bot_hint_sentrygun.h"
 #include "bot/behavior/tf_bot_get_ammo.h"
 #include "bot/behavior/engineer/tf_bot_engineer_build_teleport_entrance.h"
@@ -30,8 +31,6 @@ extern ConVar tf_bot_path_lookahead_range;
 extern ConVar tf_bot_engineer_use_build_spots;
 
 ConVar tf_bot_debug_sentry_placement( "tf_bot_debug_sentry_placement", "0", FCVAR_CHEAT );
-ConVar tf_bot_max_teleport_exit_travel_to_point( "tf_bot_max_teleport_exit_travel_to_point", "2500", FCVAR_CHEAT, "In an offensive engineer bot's tele exit is farther from the point than this, destroy it" );
-
 //--------------------------------------------------------------------------------------------------------
 static Vector s_pointCentroid;
 
@@ -116,7 +115,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 
 		if ( trainWatcher )
 		{
-			Vector checkpointPos = trainWatcher->GetNextCheckpointPosition();
+			Vector checkpointPos = ( myTeam == TF_TEAM_BLUE ) ? GetEngineerNestAnchor( me ) : trainWatcher->GetNextCheckpointPosition();
 
 			CTFNavArea *checkpointArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( checkpointPos, false, 500.0f, true );
 			if ( checkpointArea )
@@ -254,7 +253,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 
 
 //---------------------------------------------------------------------------------------------
-static bool FindActiveBomb( Vector *bombPos, bool *isCarried )
+bool FindActiveBomb( Vector *bombPos, bool *isCarried )
 {
 	for( int i=0; i<ICaptureFlagAutoList::AutoList().Count(); ++i )
 	{
@@ -336,7 +335,7 @@ Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) c
 	Vector bombPos;
 	bool isBombCarried;
 
-	if ( !me->GetObjectOfType( OBJ_DISPENSER ) && FindActiveBomb( &bombPos, &isBombCarried ) )
+	if ( ( m_isRelocating || !me->GetObjectOfType( OBJ_DISPENSER ) ) && FindActiveBomb( &bombPos, &isBombCarried ) )
 	{
 		const float minRange = isBombCarried ? 450.0f : 0.0f;
 		const float maxRange = isBombCarried ? 850.0f : 400.0f;
@@ -421,6 +420,20 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 		return;
 	}
 
+	// carry on with the move we started before we died
+	if ( !me->m_engineerNestSpot.IsZero() )
+	{
+		m_sentryBuildLocation = me->m_engineerNestSpot;
+		me->m_engineerNestSpot = vec3_origin;
+
+		if ( !IsEngineerNestOutOfPosition( me, m_sentryBuildLocation ) && IsBuildingSpaceClear( me, OBJ_SENTRYGUN, m_sentryBuildLocation ) )
+		{
+			m_hasBuildSpot = true;
+			ClaimEngineerBuildSpot( me, m_sentryBuildLocation );
+			return;
+		}
+	}
+
 	// if we have a set of specific build locations, pick one of them
 	CUtlVector< CTFBotHintSentrygun * > sentryHintVector;
 
@@ -463,7 +476,7 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 
 	if ( tf_bot_engineer_use_build_spots.GetBool() )
 	{
-		if ( FindNearestUsableEngineerBuildSpot( me, GetBestEngineerObjectiveOrigin( me ), &m_sentryBuildLocation ) )
+		if ( FindNearestUsableEngineerBuildSpot( me, GetEngineerNestAnchor( me ), &m_sentryBuildLocation ) )
 		{
 			m_hasBuildSpot = true;
 
@@ -475,21 +488,31 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 	// collect nav area candidates
 	CollectBuildAreas( me );
 
-	// choose based on surface area to avoid biasing finely subdivided areas of the mesh
-	float which = RandomFloat( 0.0f, m_totalSurfaceArea - 1.0f );
-	float soFar = 0.0f;
-	FOR_EACH_VEC( m_sentryAreaVector, sit )
+	const int maxPointTries = ( m_sentryAreaVector.Count() > 0 ) ? 16 : 0;
+	for( int i=0; i<maxPointTries; ++i )
 	{
-		CTFNavArea *area = m_sentryAreaVector[ sit ];
-
-		soFar += area->GetSizeX() * area->GetSizeY();
-
-		if ( which < soFar )
+		// choose based on surface area to avoid biasing finely subdivided areas of the mesh
+		float which = RandomFloat( 0.0f, m_totalSurfaceArea - 1.0f );
+		float soFar = 0.0f;
+		FOR_EACH_VEC( m_sentryAreaVector, sit )
 		{
-			m_sentryBuildLocation = area->GetRandomPoint();
-			return;
+			CTFNavArea *area = m_sentryAreaVector[ sit ];
+
+			soFar += area->GetSizeX() * area->GetSizeY();
+
+			if ( which < soFar )
+			{
+				m_sentryBuildLocation = area->GetRandomPoint();
+				break;
+			}
 		}
+
+		if ( IsBuildingSpaceClear( me, OBJ_SENTRYGUN, m_sentryBuildLocation ) )
+			return;
 	}
+
+	if ( !m_sentryBuildLocation.IsZero() )
+		return;
 
 	if ( !HushAsserts() )
 	{
@@ -519,6 +542,12 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::OnStart( CTFBot *me, Action< C
 	}
 #endif // TF_RAID_MODE
 
+	if ( !me->m_engineerNestSpot.IsZero() && me->GetObjectOfType( OBJ_SENTRYGUN ) )
+	{
+		// we died on the way there
+		m_isRelocating = true;
+	}
+
 	SelectBuildLocation( me );
 
 	return Continue();
@@ -542,6 +571,11 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 		}
 	}
 
+	if ( m_isRelocating )
+	{
+		return ChangeTo( new CTFBotEngineerRelocate( m_sentryBuildLocation, m_sentryBuildHint ), "Taking my buildings with me" );
+	}
+
 	CBaseObject	*mySentry = me->GetObjectOfType( OBJ_SENTRYGUN );
 	if ( mySentry )
 	{
@@ -562,34 +596,15 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 		return ChangeTo( new CTFBotEngineerBuilding, "Going back to my existing sentry nest" );
 	}
 
-	if ( ( TFGameRules()->IsAttackDefenseMode() && me->GetTeamNumber() == TF_TEAM_BLUE ) ||
-		 ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP && !TFGameRules()->IsAttackDefenseMode() && !TFGameRules()->IsInKothMode() ) )
+	Vector entranceSpot;
+	if ( m_entranceTimer.IsElapsed() )
 	{
-		CObjectTeleporter *myTeleportExit = (CObjectTeleporter *)me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_EXIT );
-		int myTeam = me->GetTeamNumber();
+		m_entranceTimer.Start( 3.0f );
 
-		if ( myTeleportExit )
+		if ( ShouldCarryTeleportEntrance( me, &entranceSpot ) )
 		{
-			CTeamControlPoint *point = me->GetMyControlPoint();
-			if ( point )
-			{
-				CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-
-				myTeleportExit->UpdateLastKnownArea();
-				CTFNavArea *exitArea = (CTFNavArea *)myTeleportExit->GetLastKnownArea();
-
-				if ( pointArea && exitArea )
-				{
-					float travelToPoint = fabs( exitArea->GetIncursionDistance( myTeam ) - pointArea->GetIncursionDistance( myTeam ) );
-
-					if ( travelToPoint > tf_bot_max_teleport_exit_travel_to_point.GetFloat() )
-					{
-						// too far, destroy it
-						myTeleportExit->DestroyObject();
-						myTeleportExit = NULL;
-					}
-				}
-			}
+			m_entranceTimer.Start( 60.0f );
+			return SuspendFor( new CTFBotEngineerMoveBuilding( me->GetObjectOfType( OBJ_TELEPORTER, MODE_TELEPORTER_ENTRANCE ), entranceSpot, 0.0f ), "Moving my Teleporter Entrance closer to our spawn" );
 		}
 	}
 
@@ -636,9 +651,9 @@ ActionResult< CTFBot >	CTFBotEngineerMoveToBuild::Update( CTFBot *me, float inte
 
 			return ChangeTo( new CTFBotEngineerBuilding, "Reached my build location" );
 		}
-
-		m_path.Update( me );
 	}
+
+	m_path.Update( me );
 
 	return Continue();
 }

@@ -164,15 +164,15 @@ public:
 		const Vector &start = bot->GetPosition();
 		
 		CNavArea *startArea = bot->GetEntity()->GetLastKnownArea();
-		if ( !startArea )
-		{
-			OnPathChanged( bot, NO_PATH );
-			return false;
-		}
-
 		CNavArea *subjectArea = subject->GetLastKnownArea();
-		if ( !subjectArea )
+		if ( !startArea || !subjectArea )
 		{
+			if ( bot->CanPathWithoutNav( subject->GetAbsOrigin() ) )
+			{
+				BuildTrivialPath( bot, subject->GetAbsOrigin() );
+				return true;
+			}
+
 			OnPathChanged( bot, NO_PATH );
 			return false;
 		}
@@ -281,6 +281,12 @@ public:
 		CNavArea *startArea = bot->GetEntity()->GetLastKnownArea();
 		if ( !startArea )
 		{
+			if ( bot->CanPathWithoutNav( goal ) )
+			{
+				BuildTrivialPath( bot, goal );
+				return true;
+			}
+
 			OnPathChanged( bot, NO_PATH );
 			return false;
 		}

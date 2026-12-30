@@ -18,6 +18,7 @@ public:
 
 private:
 	PathFollower m_path;
+	bool m_canMoveEntrance;
 };
 
 #endif // TF_BOT_ENGINEER_BUILD_TELEPORT_ENTRANCE_H

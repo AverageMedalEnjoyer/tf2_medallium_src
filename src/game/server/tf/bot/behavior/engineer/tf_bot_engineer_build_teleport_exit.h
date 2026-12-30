@@ -9,6 +9,9 @@
 class CObjectSentrygun;
 
 
+bool SelectTeleportExitSpot( CTFBot *me, const Vector &sentryOrigin, float sentryYaw, const Vector &nestCenter, Vector *spotOut, float *yawOut );
+
+
 class CTFBotEngineerBuildTeleportExit : public Action< CTFBot >
 {
 public:
@@ -36,8 +39,6 @@ private:
 	CountdownTimer m_searchTimer;
 	CountdownTimer m_placeTimer;
 	CountdownTimer m_rotateTimer;
-
-	bool SelectBuildLocation( CTFBot *me, CObjectSentrygun *mySentry, const Vector &nestCenter );
 };
 
 #endif // TF_BOT_ENGINEER_BUILD_TELEPORT_EXIT_H

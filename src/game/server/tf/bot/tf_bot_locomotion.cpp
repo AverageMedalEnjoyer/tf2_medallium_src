@@ -24,7 +24,7 @@ void CTFBotLocomotion::Update( void )
 	// always 'crouch jump'
 	if ( IsOnGround() )
 	{
-		if ( !me->IsPlayerClass( TF_CLASS_ENGINEER ) )
+		if ( !me->IsPlayerClass( TF_CLASS_ENGINEER ) && !me->IsDynameshLow() )
 		{
 			// engineers need to crouch behind their guns
 			me->ReleaseCrouchButton();

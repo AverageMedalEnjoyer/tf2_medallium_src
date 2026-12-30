@@ -39,7 +39,7 @@ public:
 		CBaseEntity *candidate = const_cast< CBaseEntity * >( constCandidate );
 
 		m_ammoArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( candidate->WorldSpaceCenter() );
-		if ( !m_ammoArea )
+		if ( !m_ammoArea || m_me->IsInClosedSpawnRoom( m_ammoArea ) )
 			return false;
 
 		CClosestTFPlayer close( candidate );
@@ -219,6 +219,8 @@ ActionResult< CTFBot >	CTFBotGetAmmo::OnStart( CTFBot *me, Action< CTFBot > *pri
 			return Done( "Can't get ammo" );
 		}
 	}
+
+	me->GetLocomotionInterface()->ClearStuckStatus( "Getting ammo" );
 
 	m_ammo = s_possibleAmmo;
 	m_isGoalDispenser = m_ammo->ClassMatches( "obj_dispenser*" );

@@ -226,7 +226,7 @@ CTFNavArea *CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
 	for( int i=0; i<maxTries && TheNavAreas.Count() > 0; ++i )
 	{
 		CTFNavArea *area = (CTFNavArea *)TheNavAreas[ RandomInt( 0, TheNavAreas.Count()-1 ) ];
-		if ( area->GetIncursionDistance( me->GetTeamNumber() ) >= 0.0f )
+		if ( area->GetIncursionDistance( me->GetTeamNumber() ) >= 0.0f && !me->IsInClosedSpawnRoom( area ) )
 		{
 			return area;
 		}

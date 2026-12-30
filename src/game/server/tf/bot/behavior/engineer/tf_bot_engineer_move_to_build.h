@@ -11,9 +11,15 @@
 class CTFBotHintSentrygun;
 
 
+// returns false if there's no bomb outside of the robots' spawn
+bool FindActiveBomb( Vector *bombPos, bool *isCarried );
+
+
 class CTFBotEngineerMoveToBuild : public Action< CTFBot >
 {
 public:
+	CTFBotEngineerMoveToBuild( bool isRelocating = false )	{ m_isRelocating = isRelocating; }
+
 	virtual ActionResult< CTFBot >	OnStart( CTFBot *me, Action< CTFBot > *priorAction );
 	virtual ActionResult< CTFBot >	Update( CTFBot *me, float interval );
 
@@ -31,6 +37,8 @@ private:
 	Vector m_sentryBuildLocation;
 
 	bool m_hasBuildSpot;
+	bool m_isRelocating;				// taking the buildings we have with us
+	CountdownTimer m_entranceTimer;
 
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;

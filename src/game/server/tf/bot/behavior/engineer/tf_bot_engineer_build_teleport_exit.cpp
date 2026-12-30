@@ -152,7 +152,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildTeleportExit::Update( CTFBot *me, floa
 
 		m_searchTimer.Start( 0.75f );
 
-		if ( !SelectBuildLocation( me, mySentry, myDispenser ? myDispenser->GetAbsOrigin() : mySentry->GetAbsOrigin() ) )
+		if ( !SelectTeleportExitSpot( me, mySentry->GetAbsOrigin(), mySentry->GetAbsAngles().y, myDispenser ? myDispenser->GetAbsOrigin() : mySentry->GetAbsOrigin(), &m_buildLocation, &m_buildAngle ) )
 		{
 			return Done( "No room for a Teleporter Exit" );
 		}
@@ -213,7 +213,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildTeleportExit::Update( CTFBot *me, floa
 
 
 //---------------------------------------------------------------------------------------------
-bool CTFBotEngineerBuildTeleportExit::SelectBuildLocation( CTFBot *me, CObjectSentrygun *mySentry, const Vector &nestCenter )
+bool SelectTeleportExitSpot( CTFBot *me, const Vector &sentryOrigin, float sentryYaw, const Vector &nestCenter, Vector *spotOut, float *yawOut )
 {
 	const float minRange = 250.0f;
 	const float maxRange = 450.0f;
@@ -224,8 +224,8 @@ bool CTFBotEngineerBuildTeleportExit::SelectBuildLocation( CTFBot *me, CObjectSe
 	const float notCornerPenalty = 1000.0f;
 	const float badPositionPenalty = 2000.0f;
 
-	const Vector sentryOrigin = mySentry->GetAbsOrigin();
-	const Vector behind = -mySentry->BodyDirection2D();
+	Vector behind;
+	AngleVectors( QAngle( 0, sentryYaw + 180.0f, 0 ), &behind );
 
 	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
 	CUtlVector< CNavArea * > nearbyVector;
@@ -267,9 +267,9 @@ bool CTFBotEngineerBuildTeleportExit::SelectBuildLocation( CTFBot *me, CObjectSe
 
 			hasSpot = true;
 			bestScore = score;
-			m_buildLocation = spot;
+			*spotOut = spot;
 
-			m_buildAngle = isCorner ? cornerYaw : mySentry->GetAbsAngles().y;
+			*yawOut = isCorner ? cornerYaw : sentryYaw;
 		}
 	}
 

@@ -2466,7 +2466,10 @@ void CTFNavMesh::CollectSpawnRoomThresholdAreas( CUtlVector< CTFNavArea * > *spa
 
 	for( int i=0; i<exitAreaVector->Count(); ++i )
 	{
-		CTFNavArea *area = static_cast< CTFNavArea * >( TheNavAreas[ i ] );
+		CTFNavArea *area = exitAreaVector->Element( i );
+
+		if ( PointInClosedRespawnRoom( area->GetCenter() + Vector( 0, 0, 18 ), team ) )
+			continue;
 
 		// find largest non-spawn-room area connected to this exit
 		CTFNavArea *exitArea = NULL;
@@ -2493,7 +2496,7 @@ void CTFNavMesh::CollectSpawnRoomThresholdAreas( CUtlVector< CTFNavArea * > *spa
 			}
 		}
 
-		if ( exitArea )
+		if ( exitArea && exitArea->GetIncursionDistance( GetEnemyTeam( team ) ) >= 0.0f )
 		{
 			spawnExitAreaVector->AddToTail( exitArea );
 		}

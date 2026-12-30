@@ -5,6 +5,7 @@
 
 #include "cbase.h"
 #include "nav_mesh/tf_nav_mesh.h"
+#include "func_respawnroom.h"
 #include "tf_player.h"
 #include "tf_gamerules.h"
 #include "team_control_point_master.h"
@@ -330,7 +331,7 @@ public:
 
 	virtual bool ShouldSearch( CNavArea *adjArea, CNavArea *currentArea, float travelDistanceSoFar )
 	{
-		if ( adjArea->IsBlocked( TFGameRules()->IsInKothMode() ? TEAM_ANY : m_myTeam ) )
+		if ( adjArea->IsBlocked( TFGameRules()->IsInKothMode() ? TEAM_ANY : m_myTeam ) || PointInClosedRespawnRoom( adjArea->GetCenter() + Vector( 0, 0, 18 ), m_myTeam ) )
 		{
 			return false;
 		}

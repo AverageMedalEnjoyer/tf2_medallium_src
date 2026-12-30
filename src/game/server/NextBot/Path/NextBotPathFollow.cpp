@@ -105,6 +105,7 @@ void PathFollower::OnPathChanged( INextBot *bot, Path::ResultType result )
 	// start from the beginning
 	m_goal = FirstSegment();
 	m_result = result;
+	bot->OnPathComputed( this );
 }
 
 
@@ -634,6 +635,18 @@ void PathFollower::Update( INextBot *bot )
 	
 	if ( !IsValid() || m_goal == NULL )
 	{
+		return;
+	}
+
+	if ( bot->FollowDynamesh( this ) )
+	{
+		if ( IsValid() )
+		{
+			// keep up, in case this path is needed after all
+			MoveCursorToClosestPosition( mover->GetFeet() );
+			const Segment *next = NextSegment( GetCursorData().segmentPrior );
+			m_goal = next ? next : LastSegment();
+		}
 		return;
 	}
 
