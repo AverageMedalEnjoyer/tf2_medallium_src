@@ -21,12 +21,11 @@ CTFBotSpyHide::CTFBotSpyHide( CTFPlayer *victim )
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotSpyHide::OnStart( CTFBot *me, Action< CTFBot > *priorAction )
 {
-	m_hidingSpot = NULL;
+	m_hasHidingSpot = false;
 	m_findTimer.Invalidate();
 	m_isAtGoal = false;
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
-
+	const CTFBotArea myArea = me->GetArea();
 	int enemyTeam = GetEnemyTeam( me->GetTeamNumber() );
 
 	m_incursionThreshold = myArea ? myArea->GetIncursionDistance( enemyTeam ) : FLT_MAX;
@@ -83,7 +82,7 @@ ActionResult< CTFBot >	CTFBotSpyHide::Update( CTFBot *me, float interval )
 	if ( m_isAtGoal )
 	{
 		// Quiet everyone! We are hiding now!
-		CTFNavArea *myArea = me->GetLastKnownArea();
+		const CTFBotArea myArea = me->GetArea();
 		if ( myArea )
 		{
 			int enemyTeam = GetEnemyTeam( me->GetTeamNumber() );
@@ -94,7 +93,7 @@ ActionResult< CTFBot >	CTFBotSpyHide::Update( CTFBot *me, float interval )
 		return SuspendFor( new CTFBotSpyLurk, "Reached hiding spot - lurking" );
 	}
 
-	if ( m_hidingSpot == NULL && m_findTimer.IsElapsed() )
+	if ( !m_hasHidingSpot && m_findTimer.IsElapsed() )
 	{
 		FindHidingSpot( me );
 	}
@@ -103,7 +102,7 @@ ActionResult< CTFBot >	CTFBotSpyHide::Update( CTFBot *me, float interval )
 	m_path.Update( me );
 
 	// path following may invalidate our hiding spot (OnMoveToFailure())
-	if ( m_hidingSpot == NULL )
+	if ( !m_hasHidingSpot )
 	{
 		return Continue();
 	}
@@ -113,7 +112,7 @@ ActionResult< CTFBot >	CTFBotSpyHide::Update( CTFBot *me, float interval )
 		m_repathTimer.Start( RandomFloat( 0.3f, 0.5f ) );
 
 		CTFBotPathCost cost( me, SAFEST_ROUTE );
-		m_path.Compute( me, m_hidingSpot->GetPosition(), cost );
+		m_path.Compute( me, m_hidingSpot, cost );
 	}
 
 	return Continue();
@@ -123,7 +122,7 @@ ActionResult< CTFBot >	CTFBotSpyHide::Update( CTFBot *me, float interval )
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot > CTFBotSpyHide::OnResume( CTFBot *me, Action< CTFBot > *interruptingAction )
 {
-	m_hidingSpot = NULL;
+	m_hasHidingSpot = false;
 	m_isAtGoal = false;
 	m_initialVictim = NULL;
 
@@ -143,7 +142,7 @@ EventDesiredResult< CTFBot > CTFBotSpyHide::OnMoveToSuccess( CTFBot *me, const P
 //---------------------------------------------------------------------------------------------
 EventDesiredResult< CTFBot > CTFBotSpyHide::OnMoveToFailure( CTFBot *me, const Path *path, MoveToFailureType reason )
 {
-	m_hidingSpot = NULL;
+	m_hasHidingSpot = false;
 	m_isAtGoal = false;
 
 	return TryContinue( RESULT_IMPORTANT );
@@ -156,45 +155,33 @@ QueryResultType CTFBotSpyHide::ShouldAttack( const INextBot *me, const CKnownEnt
 	return ANSWER_NO;
 }
 
-struct IncursionEntry_t
-{
-	int team;
-	CTFNavArea *area;
-};
+static int s_sortTeam = TEAM_ANY;
 
-//---------------------------------------------------------------------------------------------
-class SpyHideIncursionDistanceLess
+static int CompareIncursion( const CTFBotArea *a, const CTFBotArea *b )
 {
-public:
-	bool Less( const IncursionEntry_t &src1, const IncursionEntry_t &src2, void *pCtx )
-	{
-		return src1.area->GetIncursionDistance( src1.team ) < src2.area->GetIncursionDistance( src2.team );
-	}
-};
+	const float distanceA = ( *a )->GetIncursionDistance( s_sortTeam ), distanceB = ( *b )->GetIncursionDistance( s_sortTeam );
+	return ( distanceA < distanceB ) ? -1 : ( distanceA > distanceB ) ? 1 : 0;
+}
 
 
 //---------------------------------------------------------------------------------------------
 bool CTFBotSpyHide::FindHidingSpot( CTFBot *me )
 {
-	CTFNavArea *myArea = me->GetLastKnownArea();
+	m_hasHidingSpot = false;
+
+	const CTFBotArea myArea = me->GetArea();
 	if ( !myArea )
 	{
 		return false;
 	}
 
-	m_hidingSpot = NULL;
-
 	// find a spot to hide
 	const float maxRange = 3500.0f;
-	CUtlVector< CNavArea * > nearbyVector;
-	CollectSurroundingAreas( &nearbyVector, me->GetLastKnownArea(), maxRange, 
-							 500.0f, 500.0f );
+	CUtlVector< CTFBotAreaNearby > nearbyVector;
+	me->CollectAreasAround( myArea, maxRange, 500.0f, 500.0f, &nearbyVector );
 
-	CUtlSortVector< IncursionEntry_t, SpyHideIncursionDistanceLess > hidingSpotVector;
-
+	const int enemyTeam = GetEnemyTeam( me->GetTeamNumber() );
 	float maxIncursion = m_incursionThreshold + 1000.0f;
-
-	int enemyTeam = GetEnemyTeam( me->GetTeamNumber() );
 
 	// if we are standing in an area the defenders can't reach, don't limit
 	if ( myArea->GetIncursionDistance( enemyTeam ) < 0.0f )
@@ -202,42 +189,36 @@ bool CTFBotSpyHide::FindHidingSpot( CTFBot *me )
 		maxIncursion = 9999999;
 	}
 
+	CUtlVector< CTFBotArea > hideAreaVector;
 	for( int i=0; i<nearbyVector.Count(); ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)nearbyVector[i];
-
-		if ( area->GetHidingSpots()->Count() <= 0 || me->IsInClosedSpawnRoom( area ) )
-		{
-			continue;
-		}
-
-		if ( area->GetIncursionDistance( enemyTeam ) < 0 )
+		const CTFBotArea &area = nearbyVector[i].m_area;
+		if ( area->IsHarsh() || me->IsInClosedSpawnRoom( area ) )
 		{
 			continue;
 		}
 
 		// keep pushing inwards towards defender's spawn
-		if ( area->GetIncursionDistance( enemyTeam ) > maxIncursion )
+		const float incursion = area->GetIncursionDistance( enemyTeam );
+		if ( incursion >= 0.0f && incursion <= maxIncursion )
 		{
-			continue;
+			hideAreaVector.AddToTail( area );
 		}
-
-		IncursionEntry_t entry = { enemyTeam, area };
-		hidingSpotVector.Insert( entry );
 	}
 
-	if ( hidingSpotVector.Count() <= 0 )
+	s_sortTeam = enemyTeam;
+	hideAreaVector.Sort( CompareIncursion );
+
+	const int maxTries = 40;
+	for( int i=0; i<maxTries && hideAreaVector.Count() > 0; ++i )
 	{
-		return false;
+		// penetrate as far as we can
+		const int which = RandomInt( 0, ( hideAreaVector.Count()-1 )/2 );
+		if ( hideAreaVector[ which ]->FindHidingSpot( &m_hidingSpot ) )
+		{
+			m_hasHidingSpot = true;
+			return true;
+		}
 	}
-
-	// penetrate as far as we can
-	int which = RandomInt( 0, hidingSpotVector.Count()/2 );
-	CTFNavArea *whichArea = hidingSpotVector[ which ].area;
-
-	const HidingSpotVector *hidingSpots = whichArea->GetHidingSpots();
-
-	m_hidingSpot = hidingSpots->Element( RandomInt( 0, hidingSpots->Count()-1 ) );
-
-	return true;
+	return false;
 }

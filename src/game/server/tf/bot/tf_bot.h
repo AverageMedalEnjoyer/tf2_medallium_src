@@ -21,6 +21,7 @@
 #include "utlstack.h"
 #include "bot/map_entities/tf_bot_generator.h"		// action point
 #include "dynamesh/dynamesh.h"
+#include "tf_bot_areas.h"
 
 #define TF_BOT_TYPE	1337
 
@@ -130,12 +131,29 @@ public:
 
 	virtual void OnPathComputed( const PathFollower *path ) OVERRIDE;
 	virtual bool FollowDynamesh( PathFollower *path ) OVERRIDE;
-	virtual bool CanPathWithoutNav( const Vector &goal ) OVERRIDE;
+	virtual bool CanPathWithoutNav( Vector *goal ) OVERRIDE;
 	bool UsesDynamesh( void ) const;
 	bool IsNearDynameshGap( void ) const					{ return m_isFollowingDynamesh && m_isNearDynameshGap; }
 	bool IsDynameshLow( void ) const						{ return m_isFollowingDynamesh && m_isDynameshLow; }
 	bool WasJustKilledNear( const Vector &pos ) const;
 	bool IsInClosedSpawnRoom( const CNavArea *area ) const;		// or an enemy one
+	bool IsInClosedSpawnRoom( const CTFBotArea &area ) const;
+	bool IsAreaUsable( const CTFBotArea &area ) const;
+
+	// Where bots go to is picked from these, see tf_bot_areas.h
+	bool UsesMeshAreas( void ) const;
+	CTFBotArea GetArea( void ) const;							// where we are, or last were
+	bool IsAtArea( const CTFBotArea &area ) const;
+	CTFBotArea GetAreaOf( CBaseEntity *who ) const;
+	CTFBotArea GetAreaAt( const Vector &pos, float maxDistance = 200.0f ) const;
+	int GetAreaCount( void ) const;
+	CTFBotArea GetAreaByIndex( int i ) const;					// can be an empty one
+	CTFBotArea GetPointArea( const CTeamControlPoint *point ) const;
+	void CollectPointAreas( const CTeamControlPoint *point, CUtlVector< CTFBotArea > *areas ) const;
+	void CollectSpawnExits( int team, bool isOutside, CUtlVector< CTFBotArea > *areas ) const;
+	void CollectAreasAround( const CTFBotArea &start, float maxTravel, float maxUp, float maxDown, CUtlVector< CTFBotAreaNearby > *areas ) const;		// closest first
+	float GetTravelDistance( const CTFBotArea &from, const CTFBotArea &to, float maxTravel = 0.0f );		// -1 = can't get there
+	void GetTravelDistances( const CTFBotArea &from, const CUtlVector< CTFBotArea > &to, float maxTravel, float maxUp, float maxDown, CUtlVector< float > *distances ) const;
 	bool ShouldLowerMinigun( void ) const					{ return m_lowerMinigunTimer.HasStarted() && !m_lowerMinigunTimer.IsElapsed(); }		// can't jump with it spun up
 	void SetCostRouteType( RouteType routeType )			{ m_costRouteType = routeType; }
 
@@ -161,10 +179,10 @@ public:
 
 	struct SniperSpotInfo
 	{
-		CTFNavArea *m_vantageArea;
+		CTFBotArea m_vantageArea;
 		Vector m_vantageSpot;
 
-		CTFNavArea *m_theaterArea;
+		CTFBotArea m_theaterArea;
 		Vector m_theaterSpot;
 
 		float m_range;
@@ -177,11 +195,11 @@ public:
 	void ClearSniperSpots( void );
 
 	// search outwards from startSearchArea and collect all reachable objects from the given list that pass the given filter
-	void SelectReachableObjects( const CUtlVector< CHandle< CBaseEntity > > &candidateObjectVector, CUtlVector< CHandle< CBaseEntity > > *selectedObjectVector, const INextBotFilter &filter, CNavArea *startSearchArea, float maxRange = 2000.0f ) const;
+	void SelectReachableObjects( const CUtlVector< CHandle< CBaseEntity > > &candidateObjectVector, CUtlVector< CHandle< CBaseEntity > > *selectedObjectVector, const INextBotFilter &filter, const CTFBotArea &startSearchArea, float maxRange = 2000.0f ) const;
 	CBaseEntity *FindClosestReachableObject( const char *objectName, CNavArea *from, float maxRange = 2000.0f ) const;
 
-	CTFNavArea *GetSpawnArea( void ) const;							// get area where we spawned in
-	HSCRIPT ScriptGetSpawnArea( void ) const { return ToHScript( this->GetSpawnArea() ); }
+	CTFBotArea GetSpawnArea( void ) const;							// get area where we spawned in
+	HSCRIPT ScriptGetSpawnArea( void ) const { return ToHScript( this->GetSpawnArea()->FindNavArea() ); }
 
 	bool IsAmmoLow( void ) const;
 	bool IsAmmoFull( void ) const;
@@ -205,8 +223,8 @@ public:
 	void UpdateDelayedThreatNotices( void );
 	void ScriptDelayedThreatNotice( HSCRIPT hWho, float flNoticeDelay ) { this->DelayedThreatNotice( ToEnt( hWho ), flNoticeDelay ); }
 
-	CTFNavArea *FindVantagePoint( float maxTravelDistance = 2000.0f ) const;	// return a nearby area where we can see a member of the enemy team
-	HSCRIPT ScriptFindVantagePoint( float maxTravelDistance ) { return ToHScript( this->FindVantagePoint( maxTravelDistance ) ); }
+	CTFBotArea FindVantagePoint( float maxTravelDistance = 2000.0f ) const;	// return a nearby area where we can see a member of the enemy team
+	HSCRIPT ScriptFindVantagePoint( float maxTravelDistance ) { return ToHScript( this->FindVantagePoint( maxTravelDistance )->FindNavArea() ); }
 
 	bool GetWeightDesiredClassToSpawn( CUtlVector< ETFClass > &vecClassToSpawn ) const;	// return true if class in the output vector is required
 	ETFClass GetPresetClassToSpawn() const;	// return next class from preset table to spawn
@@ -652,17 +670,24 @@ private:
 	bool SteerByDynamesh( Vector *look = NULL, bool *isDeadEnd = NULL );
 	bool IsHeldUpOnDynamesh( const Vector &target );
 	void StopFollowingDynamesh( void );
+	bool DoesDynameshGetClose( void ) const;
+	void WalkOffDynamesh( void );
+	bool TryNavBackup( PathFollower *path );
 	bool GoForAir( void );
 	void KeepAfloat( void );
 
 	CDynameshRoute	m_dynaRoute;
 	Vector			m_dynaGoal;
 	CountdownTimer	m_dynaDeadEndTimer;
+	CountdownTimer	m_dynaWaitTimer;
+	CountdownTimer	m_navBackupTimer;
+	CountdownTimer	m_navCheckTimer;
 	CountdownTimer	m_lowerMinigunTimer;
 	RouteType		m_costRouteType;
 	RouteType		m_dynaRouteType;
 	bool			m_isFollowingDynamesh;
 	bool			m_didAskDynamesh;
+	bool			m_wasAskingDynamesh;
 	bool			m_isGoingForAir;
 	bool			m_isNearDynameshGap;
 	bool			m_isDynameshLow;
@@ -687,7 +712,7 @@ private:
 
 	CountdownTimer m_lookAtEnemyInvasionAreasTimer;
 
-	CTFNavArea *m_spawnArea;			// where we spawned
+	CTFBotArea m_spawnArea;			// where we spawned
 	CountdownTimer m_justLostPointTimer;
 	
 	int m_weaponRestrictionFlags;
@@ -711,8 +736,8 @@ private:
 
 	CUtlVector< SniperSpotInfo > m_sniperSpotVector;	// collection of good sniping spots for the current objective
 
-	CUtlVector< CTFNavArea * > m_sniperVantageAreaVector;
-	CUtlVector< CTFNavArea * > m_sniperTheaterAreaVector;
+	CUtlVector< CTFBotArea > m_sniperVantageAreaVector;
+	CUtlVector< CTFBotArea > m_sniperTheaterAreaVector;
 
 	CBaseEntity *m_snipingGoalEntity;					// the entity we are guarding (control point, payload cart)
 	Vector m_lastSnipingGoalEntityPosition;
@@ -1013,7 +1038,7 @@ inline bool CTFBot::HasAttribute( int attributeFlag ) const
 	return m_attributeFlags & attributeFlag ? true : false;
 }
 
-inline CTFNavArea *CTFBot::GetSpawnArea( void ) const
+inline CTFBotArea CTFBot::GetSpawnArea( void ) const
 {
 	return m_spawnArea;
 }

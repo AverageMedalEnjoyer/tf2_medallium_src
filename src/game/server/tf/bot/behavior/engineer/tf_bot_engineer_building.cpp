@@ -199,10 +199,11 @@ float ComputeSentryYaw( CTFBot *me, const Vector &spot )
 
 	if ( to.AsVector2D().IsLengthLessThan( 100.0f ) )
 	{
-		CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( spot, false, 200.0f, true );
+		const CTFBotArea area = me->GetAreaAt( spot );
 		if ( area )
 		{
-			const CUtlVector< CTFNavArea * > &invasionVector = area->GetEnemyInvasionAreaVector( me->GetTeamNumber() );
+			CUtlVector< CTFBotArea > invasionVector;
+			area->CollectEnemyInvasionAreas( me->GetTeamNumber(), &invasionVector );
 			if ( invasionVector.Count() > 0 )
 			{
 				to = invasionVector[ RandomInt( 0, invasionVector.Count()-1 ) ]->GetCenter() - spot;
@@ -236,7 +237,7 @@ static bool FindSpotBehindSentry( CTFBot *me, CObjectSentrygun *sentry, float mi
 		if ( fabs( spot.z - sentryOrigin.z ) > HumanHeight )
 			continue;
 
-		if ( !TheNavMesh->GetNearestNavArea( spot, false, 80.0f ) )
+		if ( !me->GetAreaAt( spot, 80.0f ) )
 			continue;
 
 		if ( !me->IsLineOfFireClear( sentry->WorldSpaceCenter(), spot + Vector( 0, 0, HalfHumanHeight ) ) )
@@ -524,19 +525,16 @@ bool CTFBotEngineerBuilding::CheckIfSentryIsOutOfPosition( CTFBot *me ) const
 	}
 
 	// control points
-	mySentry->UpdateLastKnownArea();
-	CNavArea *sentryArea = mySentry->GetLastKnownArea();
+	const CTFBotArea sentryArea = me->GetAreaOf( mySentry );
 
 	CTeamControlPoint *point = me->GetMyControlPoint();
 	if ( point )
 	{
-		CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-
+		const CTFBotArea pointArea = me->GetPointArea( point );
 		if ( sentryArea && pointArea )
 		{
-			CTFBotPathCost cost( me, FASTEST_ROUTE );
-			if ( NavAreaTravelDistance( sentryArea, pointArea, cost, tf_bot_engineer_max_sentry_travel_distance_to_point.GetFloat() ) < 0 &&
-				 NavAreaTravelDistance( pointArea, sentryArea, cost, tf_bot_engineer_max_sentry_travel_distance_to_point.GetFloat() ) < 0 )
+			if ( me->GetTravelDistance( sentryArea, pointArea, tf_bot_engineer_max_sentry_travel_distance_to_point.GetFloat() ) < 0 &&
+				 me->GetTravelDistance( pointArea, sentryArea, tf_bot_engineer_max_sentry_travel_distance_to_point.GetFloat() ) < 0 )
 			{
 				return true;
 			}
@@ -714,8 +712,24 @@ ActionResult< CTFBot >	CTFBotEngineerBuilding::Update( CTFBot *me, float interva
 
 			if ( hintVector.Count() > 0 )
 			{
-				mySentry->UpdateLastKnownArea();
-				CBaseEntity *closeHint = SelectClosestEntityByTravelDistance( me, hintVector, mySentry->GetLastKnownArea(), tf_bot_engineer_exit_near_sentry_range.GetFloat() );
+				CUtlVector< CTFBotArea > hintAreaVector;
+				CUtlVector< float > travelVector;
+				FOR_EACH_VEC( hintVector, i )
+				{
+					hintAreaVector.AddToTail( me->GetAreaAt( hintVector[i]->GetAbsOrigin(), 500.0f ) );
+				}
+				me->GetTravelDistances( me->GetAreaOf( mySentry ), hintAreaVector, tf_bot_engineer_exit_near_sentry_range.GetFloat(), me->GetLocomotionInterface()->GetStepHeight(), me->GetLocomotionInterface()->GetDeathDropHeight(), &travelVector );
+
+				CBaseEntity *closeHint = NULL;
+				float closeTravelRange = FLT_MAX;
+				FOR_EACH_VEC( travelVector, i )
+				{
+					if ( travelVector[i] >= 0.0f && travelVector[i] < closeTravelRange )
+					{
+						closeTravelRange = travelVector[i];
+						closeHint = hintVector[i];
+					}
+				}
 
 				if ( closeHint )
 				{

@@ -42,6 +42,7 @@ private:
 	int m_wanderWay;
 	bool m_needToAimSentry;
 
+	bool FindStandLocation( CTFBot *me );
 	void GiveUpOnPreciseSpot( void );
 	void PlaceSentryOnTrainingHint( CTFBot *me );
 	void PlaceSentryNearby( CTFBot *me );

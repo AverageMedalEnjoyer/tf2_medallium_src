@@ -650,6 +650,12 @@ void PathFollower::Update( INextBot *bot )
 		return;
 	}
 
+	// it may have made a new one
+	if ( !IsValid() || m_goal == NULL )
+	{
+		return;
+	}
+
 	if ( !m_waitTimer.IsElapsed() )
 	{
 		// still waiting
@@ -1295,7 +1301,7 @@ bool PathFollower::Climbing( INextBot *bot, const Path::Segment *goal, const Vec
 	}
 
 	// don't try to climb up stairs
-	if ( m_goal->area->HasAttributes( NAV_MESH_STAIRS ) || ( myArea && myArea->HasAttributes( NAV_MESH_STAIRS ) ) )
+	if ( ( m_goal->area && m_goal->area->HasAttributes( NAV_MESH_STAIRS ) ) || ( myArea && myArea->HasAttributes( NAV_MESH_STAIRS ) ) )
 	{
 		if ( bot->IsDebugging( NEXTBOT_PATH ) )
 		{

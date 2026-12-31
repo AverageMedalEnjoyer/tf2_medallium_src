@@ -32,123 +32,83 @@ CTFBotRetreatToCover::CTFBotRetreatToCover( Action< CTFBot > *actionToChangeToOn
 
 
 //---------------------------------------------------------------------------------------------
-// for testing a given area's exposure to known threats
-class CTestAreaAgainstThreats :  public IVision::IForEachKnownEntity
+class CCollectThreatAreas : public IVision::IForEachKnownEntity
 {
 public:
-	CTestAreaAgainstThreats( CTFBot *me, CTFNavArea *area )
-	{
-		m_me = me;
-		m_area = area;
-		m_exposedThreatCount = 0;
-	}
+	CCollectThreatAreas( CTFBot *me ) : m_me( me ) {}
 
 	virtual bool Inspect( const CKnownEntity &known )
 	{
-		VPROF_BUDGET( "CTestAreaAgainstThreats::Inspect", "NextBot" );
-
-		if ( m_me->IsEnemy( known.GetEntity() ) )
+		if ( known.GetEntity() && m_me->IsEnemy( known.GetEntity() ) )
 		{
-			const CNavArea *threatArea = known.GetLastKnownArea();
-
-			if ( threatArea )
+			const CTFBotArea area = m_me->GetAreaAt( known.GetLastKnownPosition() );
+			if ( area )
 			{
-				// is area visible by known threat
-				if ( m_area->IsPotentiallyVisible( threatArea ) )
-					++m_exposedThreatCount;
+				m_areas.AddToTail( area );
 			}
 		}
-
 		return true;
 	}
 
 	CTFBot *m_me;
-	CTFNavArea *m_area;
-	int m_exposedThreatCount;
-};
-
-
-// collect nearby areas that provide cover from our known threats
-class CSearchForCover : public ISearchSurroundingAreasFunctor
-{
-public:
-	CSearchForCover( CTFBot *me )
-	{
-		m_me = me;
-		m_minExposureCount = 9999;
-
-		if ( tf_bot_debug_retreat_to_cover.GetBool() )
-			TheNavMesh->ClearSelectedSet();
-	}
-
-	virtual bool operator() ( CNavArea *baseArea, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		VPROF_BUDGET( "CSearchForCover::operator()", "NextBot" );
-
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		CTestAreaAgainstThreats test( m_me, area );
-		m_me->GetVisionInterface()->ForEachKnownEntity( test );
-
-		if ( test.m_exposedThreatCount <= m_minExposureCount )
-		{
-			// this area is at least as good as already found cover
-			if ( test.m_exposedThreatCount < m_minExposureCount )
-			{
-				// this area is better than already found cover - throw out list and start over
-				m_coverAreaVector.RemoveAll();
-				m_minExposureCount = test.m_exposedThreatCount;
-			}
-
-			m_coverAreaVector.AddToTail( area );
-		}
-
-		return true;				
-	}
-
-	// return true if 'adjArea' should be included in the ongoing search
-	virtual bool ShouldSearch( CNavArea *adjArea, CNavArea *currentArea, float travelDistanceSoFar ) 
-	{
-		if ( travelDistanceSoFar > tf_bot_retreat_to_cover_range.GetFloat() || m_me->IsInClosedSpawnRoom( adjArea ) )
-			return false;
-
-		// allow falling off ledges, but don't jump up - too slow
-		return ( currentArea->ComputeAdjacentConnectionHeightChange( adjArea ) < m_me->GetLocomotionInterface()->GetStepHeight() );
-	}
-
-	virtual void PostSearch( void )
-	{
-		if ( tf_bot_debug_retreat_to_cover.GetBool() )
-		{
-			for( int i=0; i<m_coverAreaVector.Count(); ++i )
-				TheNavMesh->AddToSelectedSet( m_coverAreaVector[i] );
-		}
-	}
-
-	CTFBot *m_me;
-	CUtlVector< CTFNavArea * > m_coverAreaVector;
-	int m_minExposureCount;
+	CUtlVector< CTFBotArea > m_areas;
 };
 
 
 //---------------------------------------------------------------------------------------------
-CTFNavArea *CTFBotRetreatToCover::FindCoverArea( CTFBot *me )
+CTFBotArea CTFBotRetreatToCover::FindCoverArea( CTFBot *me )
 {
 	VPROF_BUDGET( "CTFBotRetreatToCover::FindCoverArea", "NextBot" );
 
-	CSearchForCover search( me );
-	SearchSurroundingAreas( me->GetLastKnownArea(), search );
+	CCollectThreatAreas threats( me );
+	me->GetVisionInterface()->ForEachKnownEntity( threats );
 
-	if ( search.m_coverAreaVector.Count() == 0 )
+	// allow falling off ledges, but don't jump up - too slow
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( me->GetArea(), tf_bot_retreat_to_cover_range.GetFloat(), me->GetLocomotionInterface()->GetStepHeight(), FLT_MAX, &nearbyAreaVector );
+
+	// pick from the closest 10 areas to avoid the whole team bunching up in one spot
+	const int enough = 10;
+	const int mostLooks = 80;
+	CUtlVector< CTFBotArea > coverAreaVector;
+	int minExposureCount = 9999;
+	for( int i=0; i<nearbyAreaVector.Count() && i<mostLooks; ++i )
 	{
-		return NULL;
+		const CTFBotArea &area = nearbyAreaVector[i].m_area;
+		if ( area->IsHarsh() )
+			continue;
+
+		int exposureCount = 0;
+		for( int j=0; j<threats.m_areas.Count() && exposureCount <= minExposureCount; ++j )
+		{
+			if ( area->IsPotentiallyVisible( threats.m_areas[j] ) )
+				++exposureCount;
+		}
+
+		if ( exposureCount < minExposureCount )
+		{
+			// this area is better than already found cover - throw out list and start over
+			coverAreaVector.RemoveAll();
+			minExposureCount = exposureCount;
+		}
+		if ( exposureCount == minExposureCount && coverAreaVector.Count() < enough )
+		{
+			coverAreaVector.AddToTail( area );
+		}
+		if ( minExposureCount == 0 && coverAreaVector.Count() == enough )
+			break;
 	}
 
-	// first in vector should be closest via travel distance
-	// pick from the closest 10 areas to avoid the whole team bunching up in one spot
-	int last = MIN( 10, search.m_coverAreaVector.Count() );
-	int which = RandomInt( 0, last-1 );
-	return search.m_coverAreaVector[ which ];
+	if ( coverAreaVector.Count() == 0 )
+		return NULL;
+
+	if ( tf_bot_debug_retreat_to_cover.GetBool() )
+	{
+		for( int i=0; i<coverAreaVector.Count(); ++i )
+			NDebugOverlay::Cross3D( coverAreaVector[i]->GetCenter(), 16.0f, 0, 255, 0, true, 5.0f );
+	}
+
+	return coverAreaVector[ RandomInt( 0, coverAreaVector.Count()-1 ) ];
 }
 
 
@@ -214,7 +174,7 @@ ActionResult< CTFBot >	CTFBotRetreatToCover::Update( CTFBot *me, float interval 
 
 
 	// move to cover, or stop if we've found opportunistic cover (no visible threats right now)
-	if ( me->GetLastKnownArea() == m_coverArea || !threat )
+	if ( me->IsAtArea( m_coverArea ) || !threat )
 	{
 		// we are now in cover
 

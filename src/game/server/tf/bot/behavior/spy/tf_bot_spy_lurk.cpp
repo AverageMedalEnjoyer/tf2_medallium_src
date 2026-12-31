@@ -60,8 +60,7 @@ ActionResult< CTFBot >	CTFBotSpyLurk::Update( CTFBot *me, float interval )
 		return Done( "Lost patience with my hiding spot" );
 	}
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
-
+	const CTFBotArea myArea = me->GetArea();
 	if ( !myArea )
 	{
 		return Continue();

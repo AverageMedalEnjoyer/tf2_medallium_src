@@ -95,7 +95,7 @@ public:
 	// nobody can move yet, so scanning goes first and takes longer
 	virtual bool	IsBeforeStart( void )	{ return false; }
 
-	// Dynamesh_ListAreas keeps different kinds apart
+	// CDynameshAreas keeps different kinds apart
 	virtual int		KindOf( const Vector &vecPos )	{ return 0; }
 
 	// Seconds until the map fires this input at the entity, < 0 if it won't. Used to know how long a wind stays off.
@@ -111,6 +111,7 @@ void Dynamesh_Rebuild( void );
 
 // usable before that too
 bool Dynamesh_IsComplete( void );
+unsigned int Dynamesh_ShapeStamp( void );	// goes up when the mesh changes, starts at 0 again for a new one
 bool Dynamesh_IsUpToDate( void );		// no changes left to process
 
 // For changes it can't notice itself. Moved, removed or non-solid entities are picked up automatically.
@@ -165,19 +166,58 @@ void Dynamesh_ListSwims( CUtlVector< DynaDrop_t > &swims );
 struct DynaArea_t
 {
 	Vector	m_vecCorner[4];		// low x low y, high x low y, low x high y, high x high y
+	int		m_nKind;			// IDynameshHost::KindOf
+	int		m_iFirstLink;
 	bool	m_bCrouch;
 	bool	m_bHurt;
 	bool	m_bSwims;
 };
 struct DynaAreaLink_t
 {
-	int		m_iFrom;
 	int		m_iTo;
-	int		m_iSide;			// +x +y -x -y
+	int		m_iNext;
+	float	m_flUp;				// how high it jumps or drops, 0 = walks
 };
 
-// Everything that can be reached from these points, as rectangles. Takes some ms.
-void Dynamesh_ListAreas( const CUtlVector< Vector > &starts, CUtlVector< DynaArea_t > &areas, CUtlVector< DynaAreaLink_t > &links );
+// Everything that can be reached from some points, as rectangles. For picking places to go.
+class CDynameshAreas
+{
+public:
+	CDynameshAreas() : m_nPhase( DONE ), m_iNext( 0 ) {}
+
+	void			Clear( void );
+	void			Start( const CUtlVector< Vector > &starts );
+	bool			Work( double flUntil );			// true when it's done
+	bool			IsWorking( void ) const			{ return m_nPhase != DONE; }
+
+	// -1 = none
+	int				AreaOf( int iSquare, unsigned short nSerial ) const;
+	int				AreaAt( const Vector &vecPos, float flMaxDistance ) const;
+
+	CUtlVector< DynaArea_t >		m_Areas;
+	CUtlVector< DynaAreaLink_t >	m_Links;
+
+private:
+	enum { FLOOD, GROUP, LINK, DONE };
+	enum { UNREACHED = -2, NO_AREA = -1 };
+	struct Mark_t
+	{
+		int				m_iArea;
+		int				m_nKind;
+		unsigned short	m_nSerial;
+	};
+
+	void			Reach( int iSquare );
+	bool			IsMarked( int iSquare ) const;	// and it's still the same square
+	void			Group( int iSeed );
+	void			AddLinks( int iSquare );
+	void			AddLink( int iFrom, int iTo, float flUp );
+
+	int							m_nPhase;
+	int							m_iNext;
+	CUtlVector< Mark_t >		m_Marks;	// by square index
+	CUtlVector< int >			m_Todo;
+};
 
 struct DynaStop_t
 {
@@ -247,9 +287,13 @@ public:
 
 	// only gets close to the goal
 	bool			IsPartial( void ) const { return m_bPartial; }
+	// made before the mesh was done
+	bool			IsEarly( void ) const { return m_bPlannedEarly; }
+	bool			FindEnd( Vector &vecEnd ) const;
 	void			NeedsAir( void )		{ m_bGasps = true; }
 	bool			IsForAir( void ) const	{ return m_bGasps || m_bForAir; }
 	bool			HasRoute( void ) const { return m_iStop < m_Stops.Count(); }
+	bool			IsWaiting( void ) const { return m_bWaiting; }
 
 	// found nothing
 	bool			IsHopeless( void ) const { return m_bFailed && !HasRoute(); }

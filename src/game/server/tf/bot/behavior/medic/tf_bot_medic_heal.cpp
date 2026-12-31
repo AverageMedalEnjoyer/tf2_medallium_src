@@ -165,12 +165,12 @@ public:
 		// NOTE: For now, only attend to HUMAN calls for help
 		CTFPlayer *currentCaller = NULL;
 		CTFPlayer *contenderCaller = NULL;
-		CTFBotPathCost cost( m_me, FASTEST_ROUTE );
+
 		
 		if ( /*!current->IsBot() &&*/ current->IsCallingForMedic() && m_me->IsRangeLessThan( current, tf_bot_medic_max_call_response_range.GetFloat() ) )
 		{
 			// check actual travel range
-			if ( NavAreaTravelDistance( m_me->GetLastKnownArea(), current->GetLastKnownArea(), cost, 1.5f * tf_bot_medic_max_call_response_range.GetFloat() ) >= 0.0 )
+			if ( m_me->GetTravelDistance( m_me->GetArea(), m_me->GetAreaOf( current ), 1.5f * tf_bot_medic_max_call_response_range.GetFloat() ) >= 0.0f )
 			{
 				currentCaller = current;
 			}
@@ -179,7 +179,7 @@ public:
 		if ( /*!contender->IsBot() &&*/ contender->IsCallingForMedic() && m_me->IsRangeLessThan(contender, tf_bot_medic_max_call_response_range.GetFloat()))
 		{
 			// check actual travel range
-			if ( NavAreaTravelDistance( m_me->GetLastKnownArea(), contender->GetLastKnownArea(), cost, 1.5f * tf_bot_medic_max_call_response_range.GetFloat() ) >= 0.0 )
+			if ( m_me->GetTravelDistance( m_me->GetArea(), m_me->GetAreaOf( contender ), 1.5f * tf_bot_medic_max_call_response_range.GetFloat() ) >= 0.0f )
 			{
 				contenderCaller = contender;
 			}

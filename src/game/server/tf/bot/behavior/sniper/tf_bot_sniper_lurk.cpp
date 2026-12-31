@@ -469,21 +469,20 @@ bool CTFBotSniperLurk::FindNewHome( CTFBot *me )
 	CTeamControlPoint *point = me->GetMyControlPoint();
 	if ( point && !point->IsLocked() )
 	{
-		const CUtlVector< CTFNavArea * > *pointAreaVector = TheTFNavMesh()->GetControlPointAreas( point->GetPointIndex() );
-
-		if ( pointAreaVector && pointAreaVector->Count() > 0 )
+		CUtlVector< CTFBotArea > pointAreaVector;
+		me->CollectPointAreas( point, &pointAreaVector );
+		if ( pointAreaVector.Count() > 0 )
 		{
-			int which = RandomInt( 0, pointAreaVector->Count()-1 );
-
-			m_homePosition = pointAreaVector->Element( which )->GetRandomPoint();
+			int which = RandomInt( 0, pointAreaVector.Count()-1 );
+			m_homePosition = pointAreaVector[ which ]->GetRandomPoint();
 
 			return false;
 		}
 	}
 
 	// no available point at the moment - head toward the enemy spawn room and opportunistically snipe
-	CUtlVector< CTFNavArea * > enemySpawnThresholdVector;
-	TheTFNavMesh()->CollectSpawnRoomThresholdAreas( &enemySpawnThresholdVector, GetEnemyTeam( me->GetTeamNumber() ) );
+	CUtlVector< CTFBotArea > enemySpawnThresholdVector;
+	me->CollectSpawnExits( GetEnemyTeam( me->GetTeamNumber() ), true, &enemySpawnThresholdVector );
 
 	if ( enemySpawnThresholdVector.Count() > 0 )
 	{

@@ -183,7 +183,7 @@ ActionResult< CTFBot >	CTFBotDefendPoint::Update( CTFBot *me, float interval )
 		return SuspendFor( new CTFBotSeekAndDestroy( roamTime ), "Seek and destroy - there is nowhere to defend this point from" );
 	}
 
-	if ( me->GetLastKnownArea() == m_defenseArea )
+	if ( me->IsAtArea( m_defenseArea ) )
 	{
 		// at our defense position
 		if ( CTFBotPrepareStickybombTrap::IsPossible( me ) )
@@ -289,134 +289,55 @@ EventDesiredResult< CTFBot > CTFBotDefendPoint::OnTerritoryLost( CTFBot *me, int
 
 
 //---------------------------------------------------------------------------------------------
-class CSelectDefenseAreaForPoint : public ISearchSurroundingAreasFunctor
-{
-public:
-	CSelectDefenseAreaForPoint( CTFNavArea *pointArea, int myTeam, CUtlVector< CTFNavArea * > *areaVector )
-	{
-		m_pointArea = pointArea;
-		m_myTeam = myTeam;
-
-		// don't select areas that are beyond the point
-		m_incursionFlowLimit = pointArea->GetIncursionDistance( m_myTeam ) + 250.0f;
-
-		m_areaVector = areaVector;
-		m_areaVector->RemoveAll();
-	}
-
-	virtual bool operator() ( CNavArea *baseArea, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		if ( !TFGameRules()->IsInKothMode() )
-		{
-			// don't select areas that are beyond the point
-			if ( area->GetIncursionDistance( m_myTeam ) > m_incursionFlowLimit )
-				return true;
-		}
-
-		if ( area->IsPotentiallyVisible( m_pointArea ) )
-		{
-			// a bit of a hack here to avoid bots choosing to defend in bottom of ravine at stage 3 of dustbowl
-			const float tooLow = 220.0f;
-			if ( m_pointArea->GetCenter().z - area->GetCenter().z < tooLow )
-			{
-				// valid defense position
-				m_areaVector->AddToTail( area );
-			}
-		}
-
-		return true;
-	}
-
-	virtual bool ShouldSearch( CNavArea *adjArea, CNavArea *currentArea, float travelDistanceSoFar )
-	{
-		if ( adjArea->IsBlocked( TFGameRules()->IsInKothMode() ? TEAM_ANY : m_myTeam ) || PointInClosedRespawnRoom( adjArea->GetCenter() + Vector( 0, 0, 18 ), m_myTeam ) )
-		{
-			return false;
-		}
-
-		if ( travelDistanceSoFar > tf_bot_max_point_defend_range.GetFloat() )
-		{
-			// too far away
-			return false;
-		}
-
-		const float maxHeightChange = 65.0f;
-		float deltaZ = currentArea->ComputeAdjacentConnectionHeightChange( adjArea );
-		return ( fabs( deltaZ ) < maxHeightChange );
-	}
-
-	CTFNavArea *m_pointArea;
-	CUtlVector< CTFNavArea * > *m_areaVector;
-	float m_incursionFlowLimit;
-	int m_myTeam;
-};
-
-
-//---------------------------------------------------------------------------------------------
 /**
  * Select the area where we will guard the point from
  */
-CTFNavArea *CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point )
+CTFBotArea CTFBotDefendPoint::SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point )
 {
 	VPROF_BUDGET( "CTFBotDefendPoint::SelectAreaToDefendFrom", "NextBot" );
 
-	// decide where we will defend from
-	CUtlVector< CTFNavArea * > defenseAreas;
-
-/*
-	if ( !TFGameRules()->IsInKothMode() &&
-		 point->GetTeamCapPercentage( me->GetTeamNumber() ) <= 0.0f &&	// point is currently safe
-		 ( ObjectiveResource()->GetPreviousPointForPoint( point->GetPointIndex(), me->GetTeamNumber(), 0 ) < 0 ||		 // this is the first cap point
-			me->IsPlayerClass( TF_CLASS_PYRO ) ) )						// pyros are skirmishers
-	{
-		if ( TheTFNavMesh()->GetSetupGateDefenseAreas() )
-		{
-			defenseAreas = *TheTFNavMesh()->GetSetupGateDefenseAreas();
-		}
-	}
-*/
-
-	if ( defenseAreas.Count() == 0 )
-	{
-		CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-		if ( pointArea )
-		{
-			// search outwards from the point along walkable areas (not drop downs) to make sure we can get back to the point quickly
-			CSelectDefenseAreaForPoint defenseScan( pointArea, me->GetTeamNumber(), &defenseAreas );
-			SearchSurroundingAreas( pointArea, defenseScan );
-		}
-	}
-
-	// select a specific area from the potential defense set
-	if ( defenseAreas.Count() == 0 )
-	{
+	const CTFBotArea pointArea = me->GetPointArea( point );
+	if ( !pointArea )
 		return NULL;
+
+	// search outwards from the point along walkable areas (not drop downs) to make sure we can get back to the point quickly
+	const float maxHeightChange = 65.0f;
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( pointArea, tf_bot_max_point_defend_range.GetFloat(), maxHeightChange, maxHeightChange, &nearbyAreaVector );
+
+	// don't select areas that are beyond the point
+	const float incursionFlowLimit = TFGameRules()->IsInKothMode() ? FLT_MAX : pointArea->GetIncursionDistance( me->GetTeamNumber() ) + 250.0f;
+
+	CUtlVector< CTFBotArea > defenseAreas, closeAreas;
+	FOR_EACH_VEC( nearbyAreaVector, i )
+	{
+		const CTFBotArea &area = nearbyAreaVector[i].m_area;
+
+		// a bit of a hack here to avoid bots choosing to defend in bottom of ravine at stage 3 of dustbowl
+		const float tooLow = 220.0f;
+		if ( area->IsHarsh() || area->GetIncursionDistance( me->GetTeamNumber() ) > incursionFlowLimit || pointArea->GetCenter().z - area->GetCenter().z >= tooLow )
+			continue;
+
+		// preferably away from where we are now
+		const float minMoveDistance = 300.0f;
+		( me->IsRangeGreaterThan( area->GetCenter(), minMoveDistance ) ? defenseAreas : closeAreas ).AddToTail( area );
 	}
 
-	// how long will we wait before we change position
-	m_idleTimer.Start( RandomFloat( 6.0f, 12.0f ) );
-
-	if ( tf_bot_defense_debug.GetBool() )
+	CTFBotArea defenseArea = TFBotAreas_PickVisible( &defenseAreas, pointArea );
+	if ( !defenseArea )
 	{
-		for( int i=0; i<defenseAreas.Count(); ++i )
+		defenseArea = TFBotAreas_PickVisible( &closeAreas, pointArea );
+	}
+	if ( defenseArea )
+	{
+		// how long will we wait before we change position
+		m_idleTimer.Start( RandomFloat( 6.0f, 12.0f ) );
+
+		if ( tf_bot_defense_debug.GetBool() )
 		{
-			defenseAreas[i]->DrawFilled( 0, 200, 200, 999.9f );
+			NDebugOverlay::Cross3D( defenseArea->GetCenter(), 16.0f, 0, 200, 200, true, 12.0f );
 		}
 	}
-
-	// select one of the defense areas, preferably away from where we are now
-	const float minMoveDistance = 300.0f;
-	const int maxTries = 5;
-	int which = 0;
-	for( int i=0; i<maxTries; ++i )
-	{
-		which = RandomInt( 0, defenseAreas.Count()-1 );
-		if ( me->IsRangeGreaterThan( defenseAreas[ which ]->GetCenter(), minMoveDistance ) )
-			break;
-	}
-
-	return defenseAreas[ which ];
+	return defenseArea;
 }
 

@@ -25,13 +25,14 @@ ConVar tf_bot_capture_guard_range( "tf_bot_capture_guard_range", "1250", FCVAR_C
 
 
 //---------------------------------------------------------------------------------------------
-Vector SelectSpotOnControlPoint( CTeamControlPoint *point )
+Vector SelectSpotOnControlPoint( CTFBot *me, CTeamControlPoint *point )
 {
-	const CUtlVector< CTFNavArea * > *pointAreas = TheTFNavMesh()->GetControlPointAreas( point->GetPointIndex() );
-	if ( !pointAreas || pointAreas->Count() == 0 )
+	CUtlVector< CTFBotArea > pointAreas;
+	me->CollectPointAreas( point, &pointAreas );
+	if ( pointAreas.Count() == 0 )
 		return point->GetAbsOrigin();
 
-	CTFNavArea *area = pointAreas->Element( RandomInt( 0, pointAreas->Count() - 1 ) );
+	const CTFBotArea area = pointAreas[ RandomInt( 0, pointAreas.Count() - 1 ) ];
 
 	for ( int i = 0; i < ITriggerAreaCaptureAutoList::AutoList().Count(); ++i )
 	{
@@ -162,7 +163,7 @@ ActionResult< CTFBot >	CTFBotCapturePoint::Update( CTFBot *me, float interval )
 		}
 
 		CTFBotPathCost cost( me, isOnPoint ? DEFAULT_ROUTE : SAFEST_ROUTE );
-		m_path.Compute( me, m_guardArea ? m_guardArea->GetRandomPoint() : SelectSpotOnControlPoint( point ), cost );
+		m_path.Compute( me, m_guardArea ? m_guardArea->GetRandomPoint() : SelectSpotOnControlPoint( me, point ), cost );
 		m_repathTimer.Start( RandomFloat( 2.0f, 3.0f ) );
 	}
 
@@ -185,35 +186,28 @@ ActionResult< CTFBot >	CTFBotCapturePoint::Update( CTFBot *me, float interval )
 
 
 //---------------------------------------------------------------------------------------------
-CTFNavArea *CTFBotCapturePoint::SelectAreaToGuardFrom( CTFBot *me, CTeamControlPoint *point ) const
+CTFBotArea CTFBotCapturePoint::SelectAreaToGuardFrom( CTFBot *me, CTeamControlPoint *point ) const
 {
-	CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-	if ( !pointArea )
-		return NULL;
+	const CTFBotArea pointArea = me->GetPointArea( point );
 
-	CUtlVector< CNavArea * > nearbyAreaVector;
-	CollectSurroundingAreas( &nearbyAreaVector, pointArea, tf_bot_capture_guard_range.GetFloat() );
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( pointArea, tf_bot_capture_guard_range.GetFloat(), StepHeight, 100.0f, &nearbyAreaVector );
 
-	CUtlVector< CTFNavArea * > guardAreaVector;
+	CUtlVector< CTFBotArea > guardAreaVector;
 	FOR_EACH_VEC( nearbyAreaVector, i )
 	{
-		CTFNavArea *area = (CTFNavArea *)nearbyAreaVector[i];
+		const CTFBotArea &area = nearbyAreaVector[i].m_area;
 
 		const float tooClose = 300.0f;
 		if ( ( area->GetCenter() - pointArea->GetCenter() ).IsLengthLessThan( tooClose ) )
 			continue;
 
-		if ( area->IsBlocked( me->GetTeamNumber() ) || area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED | TF_NAV_SPAWN_ROOM_BLUE ) )
+		if ( area->IsHarsh() || area->IsBlocked( me->GetTeamNumber() ) || area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED | TF_NAV_SPAWN_ROOM_BLUE ) )
 			continue;
 
-		if ( area->IsPotentiallyVisible( pointArea ) )
-			guardAreaVector.AddToTail( area );
+		guardAreaVector.AddToTail( area );
 	}
-
-	if ( guardAreaVector.Count() == 0 )
-		return NULL;
-
-	return guardAreaVector[ RandomInt( 0, guardAreaVector.Count() - 1 ) ];
+	return TFBotAreas_PickVisible( &guardAreaVector, pointArea );
 }
 
 

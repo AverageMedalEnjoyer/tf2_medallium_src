@@ -1,5 +1,6 @@
 #include "cbase.h"
 #include "tf_bot.h"
+#include "tf_bot_areas.h"
 #include "dynamesh/dynamesh.h"
 #include "NextBot/Path/NextBotPathFollow.h"
 #include "igamesystem.h"
@@ -9,7 +10,6 @@
 #include "triggers.h"
 #include "filters.h"
 #include "func_respawnroom.h"
-#include "trigger_area_capture.h"
 #include "tf_gamerules.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -73,23 +73,14 @@ private:
 		CHandle< CFuncRespawnRoom >	m_hRoom;
 		Vector			m_vecMins, m_vecMaxs;
 	};
-	struct Area_t
-	{
-		CTFNavArea		*m_pArea;
-		Vector			m_vecPos;
-		bool			m_bKnown;
-	};
 
 	void			Forget( void );
 	int				LookAtDoor( CBaseEntity *pDoor );
-	CTFNavArea		*AreaAt( int iSquare, const Vector &vecPos );
 
 	CUtlVector< Door_t >	m_Doors;
 	CUtlVector< EHANDLE >	m_Triggers;
 	float					m_flNextTriggers;
 
-	CUtlVector< Area_t >	m_Areas;
-	int						m_nNavAreas;
 
 	CUtlVector< Box_t >		m_Forbidden;
 	CHandle< CTFBot >		m_hBot;
@@ -126,10 +117,8 @@ void CTFDynameshHost::Forget( void )
 {
 	m_Doors.Purge();
 	m_Triggers.Purge();
-	m_Areas.Purge();
 	m_Forbidden.Purge();
 	m_flNextTriggers = 0.0f;
-	m_nNavAreas = 0;
 	m_hBot = NULL;
 }
 
@@ -237,25 +226,11 @@ bool CTFDynameshHost::GivesWay( CBaseEntity *pEntity )
 	return OpensFor( pEntity ) != 0 || IDynameshHost::GivesWay( pEntity );
 }
 
-// spawn rooms and capture zones shouldn't share areas with what's around them
 int CTFDynameshHost::KindOf( const Vector &vecPos )
 {
-	const Vector vecMiddle = vecPos + Vector( 0, 0, 36 );
-	int nKind = 0;
-	for ( int i = 0; i < IFuncRespawnRoomAutoList::AutoList().Count(); i++ )
-	{
-		CFuncRespawnRoom *pRoom = static_cast< CFuncRespawnRoom * >( IFuncRespawnRoomAutoList::AutoList()[i] );
-		if ( pRoom->PointIsWithin( vecMiddle ) )
-			nKind = i + 1;
-	}
-	for ( int i = 0; i < ITriggerAreaCaptureAutoList::AutoList().Count(); i++ )
-	{
-		CTriggerAreaCapture *pZone = static_cast< CTriggerAreaCapture * >( ITriggerAreaCaptureAutoList::AutoList()[i] );
-		if ( pZone->PointIsWithin( vecMiddle ) )
-			nKind = 1000 + i;
-	}
-	return nKind;
+	return TFBotAreas_KindOf( vecPos );
 }
+
 
 void CTFDynameshHost::ListPerches( CUtlVector< DynaPerch_t > &perches )
 {
@@ -289,11 +264,7 @@ void CTFDynameshHost::StartTasting( const DynaRider_t &rider )
 		}
 	}
 
-	if ( TheNavAreas.Count() != m_nNavAreas )
-	{
-		m_nNavAreas = TheNavAreas.Count();
-		m_Areas.RemoveAll();
-	}
+	TFBotAreas_StartTasting( m_hBot );
 	if ( TFGameRules()->RoundHasBeenWon() )
 		return;
 
@@ -308,41 +279,6 @@ void CTFDynameshHost::StartTasting( const DynaRider_t &rider )
 		box.m_hRoom = pRoom;
 		pRoom->CollisionProp()->WorldSpaceAABB( &box.m_vecMins, &box.m_vecMaxs );
 	}
-}
-
-CTFNavArea *CTFDynameshHost::AreaAt( int iSquare, const Vector &vecPos )
-{
-	if ( !m_nNavAreas )
-		return NULL;
-
-	if ( iSquare >= m_Areas.Count() )
-	{
-		const int nBefore = m_Areas.Count();
-		m_Areas.AddMultipleToTail( iSquare + 4096 - nBefore );
-		memset( &m_Areas[nBefore], 0, sizeof( Area_t ) * ( m_Areas.Count() - nBefore ) );
-	}
-
-	Area_t &area = m_Areas[iSquare];
-	if ( !area.m_bKnown || area.m_vecPos != vecPos )
-	{
-		area.m_bKnown = true;
-		area.m_vecPos = vecPos;
-		area.m_pArea = static_cast< CTFNavArea * >( TheNavMesh->GetNavArea( vecPos + Vector( 0, 0, 10 ), 80.0f ) );
-	}
-	return area.m_pArea;
-}
-
-// doors and brushes block whole areas for the navmesh, the Dynamesh sees where they really are
-static bool IsClosedTo( const CTFNavArea *pArea, int nTeam )
-{
-	const bool isRed = ( nTeam == TF_TEAM_RED );
-	if ( pArea->HasAttributeTF( isRed ? TF_NAV_SPAWN_ROOM_BLUE : TF_NAV_SPAWN_ROOM_RED ) && ( !TFGameRules()->RoundHasBeenWon() || TFGameRules()->GetWinningTeam() != nTeam ) )
-		return true;
-	if ( pArea->HasAttributeTF( TF_NAV_UNBLOCKABLE ) )
-		return false;
-	if ( pArea->HasAttributeTF( TF_NAV_BLOCKED ) || pArea->HasAttributeTF( isRed ? TF_NAV_BLUE_ONE_WAY_DOOR : TF_NAV_RED_ONE_WAY_DOOR ) )
-		return true;
-	return pArea->HasAttributes( NAV_MESH_NAV_BLOCKER ) && pArea->IsBlocked( nTeam );
 }
 
 float CTFDynameshHost::TasteOf( const DynaRider_t &rider, int iSquare, unsigned short nSerial, const Vector &vecPos )
@@ -360,31 +296,9 @@ float CTFDynameshHost::TasteOf( const DynaRider_t &rider, int iSquare, unsigned 
 			return -1.0f;
 	}
 
-	float flTaste = 1.0f;
-	CTFNavArea *pArea = AreaAt( iSquare, vecPos );
-	if ( pArea )
-	{
-		if ( IsClosedTo( pArea, rider.m_nTeam ) )
-			return -1.0f;
-
-		const bool bDanger = pArea->HasAttributeTF( rider.m_nTeam == TF_TEAM_RED ? TF_NAV_BLUE_SENTRY_DANGER : TF_NAV_RED_SENTRY_DANGER );
-		if ( rider.m_nTaste == SAFEST_ROUTE )
-		{
-			if ( pArea->IsInCombat() )
-				flTaste += 3.0f * pArea->GetCombatIntensity();
-			if ( bDanger )
-				flTaste *= 5.0f;
-		}
-		else if ( rider.m_nTaste == DEFAULT_ROUTE && bDanger )
-		{
-			flTaste *= 2.0f;
-		}
-
-		if ( pBot->IsPlayerClass( TF_CLASS_SPY ) )
-			flTaste += MIN( 2.0f * pArea->GetPlayerCount( rider.m_nTeam ), 6.0f );
-		if ( pArea->HasAttributes( NAV_MESH_FUNC_COST ) )
-			flTaste *= MAX( 0.05f, pArea->ComputeFuncNavCost( pBot ) );
-	}
+	float flTaste = TFBotAreas_TasteOf( rider.m_nTaste, iSquare, nSerial );
+	if ( flTaste < 0.0f )
+		return -1.0f;
 
 	if ( rider.m_nTaste != FASTEST_ROUTE && pBot->WasJustKilledNear( vecPos ) )
 		flTaste *= 2.5f;
@@ -426,15 +340,37 @@ bool CTFBot::WasJustKilledNear( const Vector &pos ) const
 	return !m_deathSpotTimer.IsElapsed() && ( pos - m_deathSpot ).IsLengthLessThan( 400.0f );
 }
 
-bool CTFBot::CanPathWithoutNav( const Vector &goal )
+bool CTFBot::CanPathWithoutNav( Vector *goal )
 {
+	if ( !UsesDynamesh() || !Dynamesh_IsActive() )
+		return false;
+
+	if ( TheNavAreas.Count() && ( !TFBotAreas_IsMeshDone() || !m_navBackupTimer.IsElapsed() ) )
+		return false;
+
 	Vector vecGround;
-	return UsesDynamesh() && Dynamesh_IsActive() && Dynamesh_NearestGround( GetAbsOrigin(), 96.0f, vecGround );
+	if ( !Dynamesh_NearestGround( GetAbsOrigin(), 96.0f, vecGround ) )
+		return false;
+
+	if ( !Dynamesh_NearestGround( *goal, 200.0f, vecGround ) )
+	{
+		const CTFBotArea area = GetAreaAt( *goal, 3000.0f );
+		if ( area )
+		{
+			area->GetClosestPointOnArea( *goal, goal );
+		}
+	}
+	return true;
 }
 
 void CTFBot::OnPathComputed( const PathFollower *path )
 {
 	m_dynaRouteType = m_costRouteType;
+
+	if ( ( path->GetEndPosition() - m_dynaGoal ).IsLengthGreaterThan( 300.0f ) )
+	{
+		m_dynaWaitTimer.Start( 0.5f );
+	}
 }
 
 void CTFBot::StopFollowingDynamesh( void )
@@ -458,6 +394,7 @@ void CTFBot::KeepAfloat( void )
 
 void CTFBot::Update( void )
 {
+	m_wasAskingDynamesh = m_didAskDynamesh;
 	m_didAskDynamesh = false;
 	BaseClass::Update();
 	if ( GoForAir() || m_didAskDynamesh )
@@ -495,8 +432,79 @@ bool CTFBot::GoForAir( void )
 	return m_isFollowingDynamesh;
 }
 
+// A cart fills the place it's at, so routes end next to it
+bool CTFBot::DoesDynameshGetClose( void ) const
+{
+	Vector end;
+	if ( !m_dynaRoute.FindEnd( end ) || fabs( m_dynaGoal.z - end.z ) > VEC_HULL_MAX.z )
+		return false;
+
+	const Vector toGoal = m_dynaGoal - end;
+	if ( toGoal.AsVector2D().IsLengthGreaterThan( 200.0f ) )
+		return false;
+
+	trace_t tr;
+	UTIL_TraceLine( end + Vector( 0, 0, HalfHumanHeight ), m_dynaGoal, MASK_SOLID_BRUSHONLY, this, COLLISION_GROUP_PLAYER_MOVEMENT, &tr );
+	return tr.DidHit() ? tr.DidHitNonWorldEntity() : toGoal.AsVector2D().IsLengthLessThan( 100.0f );
+}
+
+
+//-----------------------------------------------------------------------------------------------------
+void CTFBot::WalkOffDynamesh( void )
+{
+	Vector direction = m_dynaGoal - GetAbsOrigin();
+	direction.z = 0.0f;
+	if ( !m_locomotor->IsOnGround() || VectorNormalize( direction ) < 8.0f )
+		return;
+
+	const float step = m_locomotor->GetStepHeight();
+	const Vector ahead = GetAbsOrigin() + direction * 40.0f;
+	trace_t tr;
+	UTIL_TraceLine( ahead + Vector( 0, 0, step ), ahead - Vector( 0, 0, 2.0f * step ), MASK_PLAYERSOLID, this, COLLISION_GROUP_PLAYER_MOVEMENT, &tr );
+	if ( tr.DidHit() )
+	{
+		SetMoveDirection( direction, false );
+	}
+}
+
+
+// The Dynamesh doesn't get there, see if the navmesh does
+bool CTFBot::TryNavBackup( PathFollower *path )
+{
+	if ( !TheNavAreas.Count() || !m_navCheckTimer.IsElapsed() )
+		return false;
+
+	m_navCheckTimer.Start( RandomFloat( 4.0f, 6.0f ) );
+	m_navBackupTimer.Start( 3.0f );
+
+	CBaseCombatCharacter *subject = const_cast< CBaseCombatCharacter * >( path->GetSubject() );
+	const Vector goal = path->GetEndPosition();
+	for ( int i = 0; i < 2; ++i )
+	{
+		CTFBotPathCost cost( this, m_dynaRouteType );
+		if ( subject )
+		{
+			path->Compute( this, subject, cost );
+		}
+		else
+		{
+			path->Compute( this, goal, cost );
+		}
+		if ( i || path->GetResult() == Path::COMPLETE_PATH )
+			break;
+
+		m_navBackupTimer.Invalidate();
+	}
+	return !path->IsWithoutNav();
+}
+
+
 bool CTFBot::FollowDynamesh( PathFollower *path )
 {
+	if ( !m_didAskDynamesh && !m_wasAskingDynamesh )
+	{
+		m_dynaWaitTimer.Start( 0.5f );
+	}
 	m_didAskDynamesh = true;
 	StopFollowingDynamesh();
 	if ( !UsesDynamesh() || !Dynamesh_IsActive() || m_bIsBlastJumping || GetMoveType() == MOVETYPE_LADDER || m_locomotor->IsUsingLadder() )
@@ -504,18 +512,37 @@ bool CTFBot::FollowDynamesh( PathFollower *path )
 
 	const CBaseCombatCharacter *subject = path->GetSubject();
 	m_dynaGoal = subject ? subject->GetAbsOrigin() : path->GetEndPosition();
-	m_canNavReachGoal = ( path->GetResult() == Path::COMPLETE_PATH );
+	m_canNavReachGoal = ( !path->IsWithoutNav() && path->GetResult() == Path::COMPLETE_PATH );
 
 	// it can stop spinning for a jump
 	const bool isSpinning = IsPlayerClass( TF_CLASS_HEAVYWEAPONS ) && m_Shared.InCond( TF_COND_AIMING );
 	const DynaRider_t rider = { entindex(), GetTeamNumber(), m_dynaRouteType, isSpinning ? kSlowestClass : MaxSpeed() };
 	m_dynaRoute.SetRider( rider );
 
+	if ( path->IsWithoutNav() && m_dynaRoute.IsPartial() && !m_dynaRoute.IsEarly() && !m_dynaRoute.IsForAir() && m_dynaRoute.GoalMoved( m_dynaGoal ) < 100.0f && !DoesDynameshGetClose() && TryNavBackup( path ) )
+		return false;
+
 	Vector look;
 	bool isDeadEnd = false;
 	if ( !SteerByDynamesh( &look, &isDeadEnd ) )
+	{
+		if ( !path->IsWithoutNav() )
+			return false;
+		// the first route takes a moment, and it can't ask in the air
+		const bool isHopeless = m_dynaRoute.IsHopeless() && m_dynaRoute.GoalMoved( m_dynaGoal ) < 100.0f;
+		if ( !m_dynaWaitTimer.IsElapsed() || ( !isHopeless && m_dynaWaitTimer.GetRemainingTime() > -1.0f ) )
+			return true;
+
+		TryNavBackup( path );
 		return false;
+	}
+
+	m_dynaWaitTimer.Start( 0.5f );
 	m_isFollowingDynamesh = true;
+	if ( isDeadEnd && m_dynaRoute.IsPartial() && DoesDynameshGetClose() )
+	{
+		WalkOffDynamesh();
+	}
 
 	const bool isOnGround = m_locomotor->IsOnGround() || GetWaterLevel() >= WL_Waist;
 	if ( isOnGround )

@@ -228,8 +228,8 @@ bool SelectTeleportExitSpot( CTFBot *me, const Vector &sentryOrigin, float sentr
 	AngleVectors( QAngle( 0, sentryYaw + 180.0f, 0 ), &behind );
 
 	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
-	CUtlVector< CNavArea * > nearbyVector;
-	CollectSurroundingAreas( &nearbyVector, TheNavMesh->GetNearestNavArea( nestCenter ), maxRange + 50.0f, stepHeight, stepHeight );
+	CUtlVector< CTFBotAreaNearby > nearbyVector;
+	me->CollectAreasAround( me->GetAreaAt( nestCenter ), maxRange + 50.0f, stepHeight, stepHeight, &nearbyVector );
 
 	bool hasSpot = false;
 	float bestScore = FLT_MAX;
@@ -239,7 +239,7 @@ bool SelectTeleportExitSpot( CTFBot *me, const Vector &sentryOrigin, float sentr
 		const int samplesPerArea = 4;
 		for( int s=0; s<samplesPerArea; ++s )
 		{
-			const Vector spot = nearbyVector[i]->GetRandomPoint();
+			const Vector spot = nearbyVector[i].m_area->GetRandomPoint();
 
 			const float range = ( spot - nestCenter ).AsVector2D().Length();
 			if ( range < minSeparation || range > maxRange )

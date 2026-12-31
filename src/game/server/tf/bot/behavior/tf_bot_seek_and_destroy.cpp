@@ -191,20 +191,20 @@ QueryResultType CTFBotSeekAndDestroy::ShouldHurry( const INextBot *me ) const
 
 
 //---------------------------------------------------------------------------------------------
-CTFNavArea *CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
+CTFBotArea CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
 {
-	CUtlVector< CTFNavArea * > goalVector;
-
-	TheTFNavMesh()->CollectSpawnRoomThresholdAreas( &goalVector, GetEnemyTeam( me->GetTeamNumber() ) );
+	CUtlVector< CTFBotArea > goalVector;
+	me->CollectSpawnExits( GetEnemyTeam( me->GetTeamNumber() ), true, &goalVector );
 
 	CTeamControlPoint *point = me->GetMyControlPoint();
 	if ( point && !point->IsLocked() )
 	{
 		// add current control point as a seek goal
-		const CUtlVector< CTFNavArea * > *controlPointAreas = TheTFNavMesh()->GetControlPointAreas( point->GetPointIndex() );
-		if ( controlPointAreas && controlPointAreas->Count() > 0 )
+		CUtlVector< CTFBotArea > controlPointAreas;
+		me->CollectPointAreas( point, &controlPointAreas );
+		if ( controlPointAreas.Count() > 0 )
 		{
-			goalVector.AddToTail( controlPointAreas->Element( RandomInt( 0, controlPointAreas->Count()-1 ) ) );
+			goalVector.AddToTail( controlPointAreas[ RandomInt( 0, controlPointAreas.Count()-1 ) ] );
 		}
 	}
 
@@ -212,7 +212,7 @@ CTFNavArea *CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
 	{
 		for( int i=0; i<goalVector.Count(); ++i )
 		{
-			TheNavMesh->AddToSelectedSet( goalVector[i] );
+			NDebugOverlay::Cross3D( goalVector[i]->GetCenter(), 16.0f, 255, 255, 0, true, 10.0f );
 		}
 	}
 
@@ -223,10 +223,10 @@ CTFNavArea *CTFBotSeekAndDestroy::ChooseGoalArea( CTFBot *me )
 	}
 
 	const int maxTries = 20;
-	for( int i=0; i<maxTries && TheNavAreas.Count() > 0; ++i )
+	for( int i=0; i<maxTries && me->GetAreaCount() > 0; ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)TheNavAreas[ RandomInt( 0, TheNavAreas.Count()-1 ) ];
-		if ( area->GetIncursionDistance( me->GetTeamNumber() ) >= 0.0f && !me->IsInClosedSpawnRoom( area ) )
+		const CTFBotArea area = me->GetAreaByIndex( RandomInt( 0, me->GetAreaCount()-1 ) );
+		if ( area && !area->IsHarsh() && area->GetIncursionDistance( me->GetTeamNumber() ) >= 0.0f && !me->IsInClosedSpawnRoom( area ) )
 		{
 			return area;
 		}

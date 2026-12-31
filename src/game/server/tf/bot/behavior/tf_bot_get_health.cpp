@@ -32,7 +32,7 @@ public:
 
 		CBaseEntity *candidate = const_cast< CBaseEntity * >( constCandidate );
 
-		CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( candidate->WorldSpaceCenter() );
+		const CTFBotArea area = m_me->GetAreaAt( candidate->WorldSpaceCenter() );
 		if ( !area || m_me->IsInClosedSpawnRoom( area ) )
 			return false;
 
@@ -197,11 +197,10 @@ bool CTFBotGetHealth::IsPossible( CTFBot *me )
 	}
 
 	// Prefer Medic, then Civilian
+	const float flFarthestWalk = 3.0f * flSupportRange;
 	if ( pBestMedic && me->m_ignoreMedicTimer.IsElapsed() )
 	{
-		CTFBotPathCost cost( me, FASTEST_ROUTE );
-		PathFollower path;
-		if ( path.Compute( me, pBestMedic->WorldSpaceCenter(), cost ) )
+		if ( me->GetTravelDistance( me->GetArea(), me->GetAreaOf( pBestMedic ), flFarthestWalk ) >= 0.0f )
 		{
 			s_possibleBot = me;
 			s_possibleSupport = pBestMedic;
@@ -214,9 +213,7 @@ bool CTFBotGetHealth::IsPossible( CTFBot *me )
 
 	if ( pBestCivilian && me->m_ignoreCivilianTimer.IsElapsed() )
 	{
-		CTFBotPathCost cost( me, FASTEST_ROUTE );
-		PathFollower path;
-		if ( path.Compute( me, pBestCivilian->WorldSpaceCenter(), cost ) )
+		if ( me->GetTravelDistance( me->GetArea(), me->GetAreaOf( pBestCivilian ), flFarthestWalk ) >= 0.0f )
 		{
 			s_possibleBot = me;
 			s_possibleSupport = pBestCivilian;
@@ -233,7 +230,7 @@ bool CTFBotGetHealth::IsPossible( CTFBot *me )
 	CUtlVector< CHandle< CBaseEntity > > healthVector;
 	CHealthFilter healthFilter( me );
 
-	me->SelectReachableObjects( TFGameRules()->GetHealthEntityVector(), &healthVector, healthFilter, me->GetLastKnownArea(), searchRange );
+	me->SelectReachableObjects( TFGameRules()->GetHealthEntityVector(), &healthVector, healthFilter, me->GetArea(), searchRange );
 
 	if ( healthVector.Count() == 0 )
 	{

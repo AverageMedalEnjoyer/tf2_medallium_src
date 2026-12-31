@@ -27,6 +27,7 @@ ConVar NextBotPathSegmentInfluenceRadius( "nb_path_segment_influence_radius", "1
 Path::Path( void )
 {
 	m_segmentCount = 0;
+	m_isWithoutNav = false;
 	
 	m_cursorPos = 0.0f;
 	m_isCursorDataDirty = true;
@@ -453,6 +454,31 @@ bool Path::BuildTrivialPath( INextBot *bot, const Vector &goal )
 
 
 //--------------------------------------------------------------------------------------------------------------
+void Path::BuildDirectPath( INextBot *bot, const Vector &goal )
+{
+	const Vector points[2] = { bot->GetPosition(), goal };
+	for( int i = 0; i < 2; ++i )
+	{
+		m_path[i].area = NULL;
+		m_path[i].ladder = NULL;
+		m_path[i].how = NUM_TRAVERSE_TYPES;
+		m_path[i].type = ON_GROUND;
+		m_path[i].pos = points[i];
+		m_path[i].forward = points[1] - points[0];
+		m_path[i].length = m_path[i].forward.NormalizeInPlace();
+		m_path[i].curvature = 0.0f;
+	}
+	m_path[1].distanceFromStart = m_path[0].length;
+	m_path[0].distanceFromStart = 0.0f;
+	m_path[1].length = 0.0f;
+
+	m_segmentCount = 2;
+	m_isWithoutNav = true;
+
+	OnPathChanged( bot, COMPLETE_PATH );
+}
+
+
 /**
  * Draw the path for debugging.
  */
@@ -852,6 +878,7 @@ void Path::Copy( INextBot *bot, const Path &path )
 		m_path[i] = path.m_path[i];
 	}
 	m_segmentCount = path.m_segmentCount;
+	m_isWithoutNav = path.m_isWithoutNav;
 
 	OnPathChanged( bot, COMPLETE_PATH );
 }

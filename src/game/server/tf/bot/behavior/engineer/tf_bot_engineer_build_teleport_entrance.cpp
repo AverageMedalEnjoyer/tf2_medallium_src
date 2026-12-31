@@ -38,7 +38,7 @@ ActionResult< CTFBot >	CTFBotEngineerBuildTeleportEntrance::Update( CTFBot *me, 
 		return Continue();
 	}
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
+	const CTFBotArea myArea = me->GetArea();
 
 	if ( !myArea )
 	{

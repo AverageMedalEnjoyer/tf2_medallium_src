@@ -124,7 +124,7 @@ public:
 	virtual void SetCurrentPath( const PathFollower *path );
 	virtual void OnPathComputed( const PathFollower *path )			{ }
 	virtual bool FollowDynamesh( PathFollower *path )				{ return false; }		// move to the end of this path with the self-building mesh, false if it can't
-	virtual bool CanPathWithoutNav( const Vector &goal )			{ return false; }
+	virtual bool CanPathWithoutNav( Vector *goal )					{ return false; }		// moves the goal to where it can go
 	virtual void NotifyPathDestruction( const PathFollower *path );		// this PathFollower is going away, which may or may not be ours
 
 	// between distance utility methods

@@ -11,7 +11,7 @@
 // Helper used by both behaviours
 //---------------------------------------------------------------------
 bool IsPointInsideInvaderSpawnRoom( const Vector &pos );
-bool IsNavAreaInsideInvaderSpawnRoom( CNavArea *area );
+bool IsAreaInsideInvaderSpawnRoom( const CTFBotArea &area );
 
 //---------------------------------------------------------------------
 // Normal approach-zone wander behaviour
@@ -35,7 +35,7 @@ public:
 	virtual const char *GetName( void ) const	{ return "MVMDefender"; }
 
 private:
-	bool	IsInvalidSpawnRoomArea( CNavArea *area ) const;
+	bool	IsInvalidSpawnRoomArea( const CTFBotArea &area ) const;
 	bool	SelectWanderGoal( CTFBot *me );
 	void	ComputePathToGoal( CTFBot *me );
 
@@ -68,7 +68,7 @@ public:
 
 private:
 	void	UpdateBombTarget( CTFBot *me );
-	Vector	SelectStandPosAround( const Vector &center, float minRadius, float maxRadius ) const;
+	Vector	SelectStandPosAround( CTFBot *me, const Vector &center, float minRadius, float maxRadius ) const;
     bool	ShouldFocusTank( CTFBot *me ) const;
 
 	PathFollower			m_path;

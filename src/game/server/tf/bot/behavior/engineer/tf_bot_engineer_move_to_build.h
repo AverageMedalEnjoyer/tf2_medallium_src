@@ -12,7 +12,7 @@ class CTFBotHintSentrygun;
 
 
 // returns false if there's no bomb outside of the robots' spawn
-bool FindActiveBomb( Vector *bombPos, bool *isCarried );
+bool FindActiveBomb( CTFBot *me, Vector *bombPos, bool *isCarried );
 
 
 class CTFBotEngineerMoveToBuild : public Action< CTFBot >
@@ -43,7 +43,7 @@ private:
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
 
-	CUtlVector< CTFNavArea * > m_sentryAreaVector;
+	CUtlVector< CTFBotArea > m_sentryAreaVector;
 	float m_totalSurfaceArea;
 	void CollectBuildAreas( CTFBot *me );
 

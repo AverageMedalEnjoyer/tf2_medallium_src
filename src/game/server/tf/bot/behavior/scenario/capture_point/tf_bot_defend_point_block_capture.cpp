@@ -96,7 +96,7 @@ ActionResult< CTFBot >	CTFBotDefendPointBlockCapture::Update( CTFBot *me, float 
 	if ( m_repathTimer.IsElapsed() )
 	{
 		CTFBotPathCost cost( me, DEFAULT_ROUTE );
-		m_path.Compute( me, SelectSpotOnControlPoint( m_point ), cost );
+		m_path.Compute( me, SelectSpotOnControlPoint( me, m_point ), cost );
 		m_repathTimer.Start( RandomFloat( 1.5f, 3.0f ) );
 	}
 

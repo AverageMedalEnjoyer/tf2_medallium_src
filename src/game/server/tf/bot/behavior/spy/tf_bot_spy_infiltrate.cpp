@@ -39,7 +39,7 @@ ActionResult< CTFBot >	CTFBotSpyInfiltrate::Update( CTFBot *me, float interval )
 		me->Weapon_Switch( myGun );
 	}
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
+	const CTFBotArea myArea = me->GetArea();
 
 	if ( !myArea )
 	{
@@ -104,7 +104,7 @@ ActionResult< CTFBot >	CTFBotSpyInfiltrate::Update( CTFBot *me, float interval )
 	    CBaseEntity *pThreat = threat->GetEntity();
 	    if ( pThreat )
 	    {
-		    CTFNavArea *threatArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( pThreat->GetAbsOrigin() );
+		    const CTFBotArea threatArea = me->GetAreaOf( pThreat );
 		    if ( threatArea )
 		    {
 			    int threatTeam = pThreat->GetTeamNumber();
@@ -125,7 +125,7 @@ ActionResult< CTFBot >	CTFBotSpyInfiltrate::Update( CTFBot *me, float interval )
 			CTFPlayer *victim = ToTFPlayer( threat->GetEntity() );
 			if ( victim )
 			{
-				CTFNavArea *victimArea = (CTFNavArea *)victim->GetLastKnownArea();
+				const CTFBotArea victimArea = me->GetAreaOf( victim );
 				if ( victimArea )
 				{
 					int victimTeam = victim->GetTeamNumber();
@@ -150,10 +150,10 @@ ActionResult< CTFBot >	CTFBotSpyInfiltrate::Update( CTFBot *me, float interval )
 	{
 		if ( tf_bot_debug_spy.GetBool() )
 		{
-			m_hideArea->DrawFilled( 255, 255, 0, 255, NDEBUG_PERSIST_TILL_NEXT_SERVER );
+			NDebugOverlay::Cross3D( m_hideArea->GetCenter(), 16.0f, 255, 255, 0, true, NDEBUG_PERSIST_TILL_NEXT_SERVER );
 		}
 
-		if ( myArea == m_hideArea )
+		if ( me->IsAtArea( m_hideArea ) )
 		{
 			// stay hidden during setup time
 			if ( TFGameRules()->InSetup() )
@@ -227,12 +227,13 @@ bool CTFBotSpyInfiltrate::FindHidingSpot( CTFBot *me )
 
 	if ( me->GetAliveDuration() < 5.0f && TFGameRules()->InSetup() )
 	{
-		// wait a bit until the nav mesh has updated itself
+		// wait a bit until everything has settled
 		return false;
 	}
 
 	int myTeam = me->GetTeamNumber();
-	const CUtlVector< CTFNavArea * > *enemySpawnExitVector = TheTFNavMesh()->GetSpawnRoomExitAreas( GetEnemyTeam( myTeam ) );
+	CUtlVector< CTFBotArea > enemySpawnExitVector;
+	me->CollectSpawnExits( GetEnemyTeam( myTeam ), false, &enemySpawnExitVector );
 
 #ifdef TF_RAID_MODE
 	if ( TFGameRules()->IsRaidMode() )
@@ -242,7 +243,7 @@ bool CTFBotSpyInfiltrate::FindHidingSpot( CTFBot *me )
 	}
 #endif
 
-	if ( !enemySpawnExitVector || enemySpawnExitVector->Count() == 0 )
+	if ( enemySpawnExitVector.Count() == 0 )
 	{
 		if ( tf_bot_debug_spy.GetBool() )
 		{
@@ -251,81 +252,47 @@ bool CTFBotSpyInfiltrate::FindHidingSpot( CTFBot *me )
 		return false;
 	}
 
-	// find nearby place to hide hear enemy spawn exit(s)
-	CUtlVector< CNavArea * > nearbyAreaVector;
+	// find nearby place to hide near one of the enemy spawn exits
 	const float nearbyHideRange = 2500.0f;
-	for( int x=0; x<enemySpawnExitVector->Count(); ++x )
+	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
+	const CTFBotArea enemySpawnExitArea = enemySpawnExitVector[ RandomInt( 0, enemySpawnExitVector.Count()-1 ) ];
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( enemySpawnExitArea, nearbyHideRange, stepHeight, stepHeight, &nearbyAreaVector );
+
+	// not visible to any enemy spawn exits
+	const int maxTries = 60;
+	for( int i=0; i<maxTries && nearbyAreaVector.Count() > 0; ++i )
 	{
-		CTFNavArea *enemySpawnExitArea = enemySpawnExitVector->Element( x );
-
-		CUtlVector< CNavArea * > nearbyThisExitAreaVector;
-		CollectSurroundingAreas( &nearbyThisExitAreaVector, enemySpawnExitArea, nearbyHideRange, me->GetLocomotionInterface()->GetStepHeight(), me->GetLocomotionInterface()->GetStepHeight() );
-
-		// concat vectors (assuming N^2 unique search would cost more than ripping through some duplicates)
-		nearbyAreaVector.AddVectorToTail( nearbyThisExitAreaVector );
-	}
-
-	// find area not visible to any enemy spawn exits
-	CUtlVector< CTFNavArea * > hideAreaVector;
-	int i;
-
-	for( i=0; i<nearbyAreaVector.Count(); ++i )
-	{
-		CTFNavArea *area = (CTFNavArea *)nearbyAreaVector[i];
-
-		if ( !me->GetLocomotionInterface()->IsAreaTraversable( area ) )
+		const CTFBotArea &area = nearbyAreaVector[ RandomInt( 0, nearbyAreaVector.Count()-1 ) ].m_area;
+		if ( !me->IsAreaUsable( area ) )
 			continue;
 
+		m_hideArea = area;
+
 		bool isHidden = true;
-		for( int j=0; j<enemySpawnExitVector->Count(); ++j )
+		for( int j=0; j<enemySpawnExitVector.Count() && isHidden; ++j )
 		{
-			if ( area->IsPotentiallyVisible( enemySpawnExitVector->Element(j) ) )
-			{
-				isHidden = false;
-				break;
-			}
+			isHidden = !area->IsPotentiallyVisible( enemySpawnExitVector[j] );
 		}
-
 		if ( isHidden )
-		{
-			hideAreaVector.AddToTail( area );
-		}
+			return true;
 	}
 
-	if ( hideAreaVector.Count() == 0 )
+	if ( m_hideArea )
 	{
 		if ( tf_bot_debug_spy.GetBool() )
 		{
-			DevMsg( "%3.2f: Can't find any non-visible hiding areas, trying for anything near the spawn exit...\n", gpGlobals->curtime );
+			DevMsg( "%3.2f: Can't find any non-visible hiding areas, using one near the spawn exit\n", gpGlobals->curtime );
 		}
-
-		for( i=0; i<nearbyAreaVector.Count(); ++i )
-		{
-			CTFNavArea *area = (CTFNavArea *)nearbyAreaVector[i];
-
-			if ( !me->GetLocomotionInterface()->IsAreaTraversable( area ) )
-				continue;
-
-			hideAreaVector.AddToTail( area );
-		}
+		return true;
 	}
 
-	if ( hideAreaVector.Count() == 0 )
+	if ( tf_bot_debug_spy.GetBool() )
 	{
-		if ( tf_bot_debug_spy.GetBool() )
-		{
-			DevMsg( "%3.2f: Can't find any areas near the enemy spawn exit - just heading to the enemy spawn and hoping...\n", gpGlobals->curtime );
-		}
-
-		m_hideArea = enemySpawnExitVector->Element( RandomInt( 0, enemySpawnExitVector->Count()-1 ) );
-
-		return false;
+		DevMsg( "%3.2f: Can't find any areas near the enemy spawn exit - just heading to the enemy spawn\n", gpGlobals->curtime );
 	}
-
-	// pick a specific hiding spot
-	m_hideArea = hideAreaVector[ RandomInt( 0, hideAreaVector.Count()-1 ) ];
-
-	return true;
+	m_hideArea = enemySpawnExitArea;
+	return false;
 }
 
 

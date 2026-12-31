@@ -29,7 +29,8 @@ public:
 private:
 	CHandle< CTFPlayer > m_initialVictim;
 
-	HidingSpot *m_hidingSpot;
+	Vector m_hidingSpot;
+	bool m_hasHidingSpot;
 	bool FindHidingSpot( CTFBot *me );
 	CountdownTimer m_findTimer;
 

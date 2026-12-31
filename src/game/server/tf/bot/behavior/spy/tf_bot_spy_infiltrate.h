@@ -29,7 +29,7 @@ private:
 	CountdownTimer m_repathTimer;
 	PathFollower m_path;
 
-	CTFNavArea *m_hideArea;
+	CTFBotArea m_hideArea;
 	bool FindHidingSpot( CTFBot *me );
 	CountdownTimer m_findHidingSpotTimer;
 

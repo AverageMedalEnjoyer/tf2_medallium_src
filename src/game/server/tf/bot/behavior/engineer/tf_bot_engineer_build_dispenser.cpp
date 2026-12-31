@@ -139,9 +139,8 @@ bool SelectDispenserSpot( CTFBot *me, const Vector &sentryOrigin, const Vector &
 
 	const float searchRange = 400.0f;
 	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
-	CUtlVector< CNavArea * > nearbyVector;
-
-	CollectSurroundingAreas( &nearbyVector, TheNavMesh->GetNearestNavArea( sentryOrigin ), searchRange, stepHeight, stepHeight );
+	CUtlVector< CTFBotAreaNearby > nearbyVector;
+	me->CollectAreasAround( me->GetAreaAt( sentryOrigin ), searchRange, stepHeight, stepHeight, &nearbyVector );
 
 	bool hasRearSpot = false;
 	bool hasAnySpot = false;
@@ -153,7 +152,7 @@ bool SelectDispenserSpot( CTFBot *me, const Vector &sentryOrigin, const Vector &
 		const int samplesPerArea = 8;
 		for( int s=0; s<samplesPerArea; ++s )
 		{
-			const Vector spot = ( s == 0 ) ? nearbyVector[i]->GetCenter() : nearbyVector[i]->GetRandomPoint();
+			const Vector spot = ( s == 0 ) ? nearbyVector[i].m_area->GetCenter() : nearbyVector[i].m_area->GetRandomPoint();
 
 			Vector toSpot = spot - sentryOrigin;
 			toSpot.z = 0.0f;

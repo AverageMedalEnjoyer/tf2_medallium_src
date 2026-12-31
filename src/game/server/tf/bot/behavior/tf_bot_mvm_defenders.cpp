@@ -46,17 +46,9 @@ bool IsPointInsideInvaderSpawnRoom( const Vector &pos )
 //---------------------------------------------------------------------------------------------
 // Purpose:
 //---------------------------------------------------------------------------------------------
-bool IsNavAreaInsideInvaderSpawnRoom( CNavArea *area )
+bool IsAreaInsideInvaderSpawnRoom( const CTFBotArea &area )
 {
-	if ( !area )
-		return true;
-
-	CTFNavArea *pTFArea = (CTFNavArea *)area;
-	if ( !pTFArea )
-		return false;
-
-	return pTFArea->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE ) ||
-		   pTFArea->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED );
+	return !area || area->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE | TF_NAV_SPAWN_ROOM_RED );
 }
 
 //---------------------------------------------------------------------------------------------
@@ -128,7 +120,7 @@ static bool IsPointInsideEntityBounds( const Vector &pos, CBaseEntity *pEnt )
 //---------------------------------------------------------------------------------------------
 // Purpose:
 //---------------------------------------------------------------------------------------------
-static bool SelectUpgradeStationGoal( CBaseEntity *pStation, Vector &outGoal )
+static bool SelectUpgradeStationGoal( CTFBot *me, CBaseEntity *pStation, Vector &outGoal )
 {
 	if ( !pStation )
 		return false;
@@ -138,7 +130,7 @@ static bool SelectUpgradeStationGoal( CBaseEntity *pStation, Vector &outGoal )
 
 	Vector center = ( mins + maxs ) * 0.5f;
 
-	CNavArea *pArea = TheNavMesh->GetNearestNavArea( center, false, 256.0f, false, true, TEAM_ANY );
+	CTFBotArea pArea = me->GetAreaAt( center, 256.0f );
 	if ( pArea )
 	{
 		Vector areaCenter = pArea->GetCenter();
@@ -156,7 +148,7 @@ static bool SelectUpgradeStationGoal( CBaseEntity *pStation, Vector &outGoal )
 			RandomFloat( mins.y + 16.0f, maxs.y - 16.0f ),
 			center.z );
 
-		pArea = TheNavMesh->GetNearestNavArea( sample, false, 128.0f, false, true, TEAM_ANY );
+		pArea = me->GetAreaAt( sample, 128.0f );
 		if ( !pArea )
 			continue;
 
@@ -279,9 +271,9 @@ bool CTFBotMVMDefender::IsPossible( CTFBot *me )
 //---------------------------------------------------------------------------------------------
 // Purpose:
 //---------------------------------------------------------------------------------------------
-bool CTFBotMVMDefender::IsInvalidSpawnRoomArea( CNavArea *area ) const
+bool CTFBotMVMDefender::IsInvalidSpawnRoomArea( const CTFBotArea &area ) const
 {
-	return IsNavAreaInsideInvaderSpawnRoom( area );
+	return IsAreaInsideInvaderSpawnRoom( area );
 }
 //---------------------------------------------------------------------------------------------
 // Purpose:
@@ -319,7 +311,7 @@ bool CTFBotMVMDefender::SelectWanderGoal( CTFBot *me )
 	const int   kAttemptsPerRoom = 32;
 	const int   kMaxCandidates   = 100;
 
-	CUtlVector< CNavArea * > candidates;
+	CUtlVector< CTFBotArea > candidates;
 
 	for ( int r = 0; r < rooms.Count() && candidates.Count() < kMaxCandidates; ++r )
 	{
@@ -336,8 +328,7 @@ bool CTFBotMVMDefender::SelectWanderGoal( CTFBot *me )
 			Vector offset( cosf( angle ) * dist, sinf( angle ) * dist, 0.0f );
 			Vector sample = roomCenter + offset;
 
-			CNavArea *pArea = TheNavMesh->GetNearestNavArea( sample,
-															 false, 800.0f, false, true, TEAM_ANY );
+			const CTFBotArea pArea = me->GetAreaAt( sample, 800.0f );
 			if ( !pArea )
 				continue;
 
@@ -372,7 +363,7 @@ bool CTFBotMVMDefender::SelectWanderGoal( CTFBot *me )
 		return false;
 	}
 
-	CNavArea *pChosen = candidates[ RandomInt( 0, candidates.Count() - 1 ) ];
+	const CTFBotArea pChosen = candidates[ RandomInt( 0, candidates.Count() - 1 ) ];
 	m_goalPos = pChosen->GetCenter();
 	m_bHasGoal = true;
 	return true;
@@ -577,8 +568,7 @@ bool CTFBotMVMDefendBomb::IsPossible( CTFBot *me )
 			if ( IsPointInsideInvaderSpawnRoom( pCarrier->WorldSpaceCenter() ) )
 				continue;
 
-			CNavArea *pArea = TheNavMesh->GetNearestNavArea( pCarrier->WorldSpaceCenter() );
-			if ( IsNavAreaInsideInvaderSpawnRoom( pArea ) )
+			if ( IsAreaInsideInvaderSpawnRoom( me->GetAreaAt( pCarrier->WorldSpaceCenter(), 1000.0f ) ) )
 				continue;
 
 			return true;
@@ -587,8 +577,7 @@ bool CTFBotMVMDefendBomb::IsPossible( CTFBot *me )
 		// Case 2: bomb is on the ground and outside invader spawn
 		if ( !IsPointInsideInvaderSpawnRoom( flagPos ) )
 		{
-			CNavArea *pArea = TheNavMesh->GetNearestNavArea( flagPos );
-			if ( !IsNavAreaInsideInvaderSpawnRoom( pArea ) )
+			if ( !IsAreaInsideInvaderSpawnRoom( me->GetAreaAt( flagPos, 1000.0f ) ) )
 				return true;
 		}
 	}
@@ -641,21 +630,21 @@ void CTFBotMVMDefendBomb::UpdateBombTarget( CTFBot *me )
 //---------------------------------------------------------------------------------------------
 // Purpose:
 //---------------------------------------------------------------------------------------------
-Vector CTFBotMVMDefendBomb::SelectStandPosAround( const Vector &center, float minRadius, float maxRadius ) const
+Vector CTFBotMVMDefendBomb::SelectStandPosAround( CTFBot *me, const Vector &center, float minRadius, float maxRadius ) const
 {
-	CNavArea *pSeed = TheNavMesh->GetNearestNavArea( center, false, 600.0f, false, true, TEAM_ANY );
+	const CTFBotArea pSeed = me->GetAreaAt( center, 600.0f );
 	if ( !pSeed )
 		return center;
 
-	CUtlVector< CNavArea * > nearby;
-	CollectSurroundingAreas( &nearby, pSeed, maxRadius,
-		50.0f, 200.0f );
+	CUtlVector< CTFBotAreaNearby > nearby;
+	me->CollectAreasAround( pSeed, maxRadius,
+		50.0f, 200.0f, &nearby );
 
-	CUtlVector< CNavArea * > valid;
+	CUtlVector< CTFBotArea > valid;
 	for ( int i = 0; i < nearby.Count(); ++i )
 	{
-		CNavArea *pArea = nearby[i];
-		if ( !pArea || IsNavAreaInsideInvaderSpawnRoom( pArea ) )
+		const CTFBotArea &pArea = nearby[i].m_area;
+		if ( IsAreaInsideInvaderSpawnRoom( pArea ) )
 			continue;
 
 		float dist = ( pArea->GetCenter() - center ).AsVector2D().Length();
@@ -801,15 +790,15 @@ ActionResult< CTFBot > CTFBotMVMDefendBomb::Update( CTFBot *me, float interval )
 		if ( bFocusingTank )
 		{
 			// Wander around and flank the tank boss closely
-			m_standPos = SelectStandPosAround( focusPos, 100.0f, 300.0f );
+			m_standPos = SelectStandPosAround( me, focusPos, 100.0f, 300.0f );
 		}
 		else if ( m_carrier )
 		{
-			m_standPos = SelectStandPosAround( focusPos, 180.0f, 780.0f );
+			m_standPos = SelectStandPosAround( me, focusPos, 180.0f, 780.0f );
 		}
 		else
 		{
-			m_standPos = SelectStandPosAround( focusPos, 100.0f, 950.0f );
+			m_standPos = SelectStandPosAround( me, focusPos, 100.0f, 950.0f );
 		}
 
 		CTFBotPathCost cost( me, FASTEST_ROUTE );
@@ -949,7 +938,7 @@ ActionResult< CTFBot > CTFBotMVMBuyUpgrades::Update( CTFBot *me, float interval 
 		if ( m_repathTimer.IsElapsed() || !m_path.IsValid() )
 		{
 			Vector goal;
-			if ( !SelectUpgradeStationGoal( pClosestStation, goal ) )
+			if ( !SelectUpgradeStationGoal( me, pClosestStation, goal ) )
 				return Finish( me, "Could not find goal to upgrade station" );
 
 			CTFBotPathCost cost( me, FASTEST_ROUTE );

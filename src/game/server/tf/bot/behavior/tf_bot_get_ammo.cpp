@@ -31,14 +31,13 @@ public:
 	CAmmoFilter( CTFBot *me )
 	{
 		m_me = me;
-		m_ammoArea = NULL;
 	}
 
 	bool IsSelected( const CBaseEntity *constCandidate ) const
 	{
 		CBaseEntity *candidate = const_cast< CBaseEntity * >( constCandidate );
 
-		m_ammoArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( candidate->WorldSpaceCenter() );
+		m_ammoArea = m_me->GetAreaAt( candidate->WorldSpaceCenter() );
 		if ( !m_ammoArea || m_me->IsInClosedSpawnRoom( m_ammoArea ) )
 			return false;
 
@@ -101,7 +100,7 @@ public:
 	}
 
 	CTFBot *m_me;
-	mutable CTFNavArea *m_ammoArea;
+	mutable CTFBotArea m_ammoArea;
 };
 
 
@@ -128,40 +127,18 @@ bool CTFBotGetAmmo::IsPossible( CTFBot *me )
             return false;
     }
 
-	int i;
-
-	CUtlVector< CNavArea * > nearbyAreaVector;
-	CollectSurroundingAreas( &nearbyAreaVector, me->GetLastKnownArea(), tf_bot_ammo_search_range.GetFloat(), me->GetLocomotionInterface()->GetStepHeight(), me->GetLocomotionInterface()->GetDeathDropHeight() );
-
 	CAmmoFilter ammoFilter( me );
+	CUtlVector< CBaseEntity * > ammoVector;
+	CUtlVector< CTFBotArea > ammoAreaVector;
 
 	const CUtlVector< CHandle< CBaseEntity > > &staticAmmoVector = TFGameRules()->GetAmmoEntityVector();
-	CBaseEntity *closestAmmo = NULL;
-	float closestAmmoTravelDistance = FLT_MAX;
-
-	for( i=0; i<staticAmmoVector.Count(); ++i )
+	for( int i=0; i<staticAmmoVector.Count(); ++i )
 	{
 		CBaseEntity *ammo = staticAmmoVector[i];
-		if ( ammo )
+		if ( ammo && me->IsRangeLessThan( ammo, tf_bot_ammo_search_range.GetFloat() ) && ammoFilter.IsSelected( ammo ) )
 		{
-			if ( ammoFilter.IsSelected( ammo ) )
-			{
-				if ( ammoFilter.m_ammoArea && ammoFilter.m_ammoArea->IsMarked() )
-				{
-					// "cost so far" was computed during the breadth first search within CollectSurroundingAreas()
-					// and is the travel distance from to this area
-					if ( ammoFilter.m_ammoArea->GetCostSoFar() < closestAmmoTravelDistance )
-					{
-						closestAmmo = ammo;
-						closestAmmoTravelDistance = ammoFilter.m_ammoArea->GetCostSoFar();
-					}
-
-					if ( tf_bot_debug_ammo_scavenging.GetBool() )
-					{
-						NDebugOverlay::Cross3D( ammo->WorldSpaceCenter(), 5.0f, 255, 255, 0, true, 999.9 );
-					}
-				}
-			}
+			ammoVector.AddToTail( ammo );
+			ammoAreaVector.AddToTail( ammoFilter.m_ammoArea );
 		}
 	}
 
@@ -169,21 +146,31 @@ bool CTFBotGetAmmo::IsPossible( CTFBot *me )
 	CBaseEntity *ammoPack = NULL;
 	while( ( ammoPack = gEntList.FindEntityByClassname( ammoPack, "tf_ammo_pack" ) ) != NULL )
 	{
-		if ( ammoFilter.IsSelected( ammoPack ) )
+		if ( me->IsRangeLessThan( ammoPack, tf_bot_ammo_search_range.GetFloat() ) && ammoFilter.IsSelected( ammoPack ) )
 		{
-			if ( ammoFilter.m_ammoArea && ammoFilter.m_ammoArea->IsMarked() )
-			{
-				if ( ammoFilter.m_ammoArea->GetCostSoFar() < closestAmmoTravelDistance )
-				{
-					closestAmmo = ammoPack;
-					closestAmmoTravelDistance = ammoFilter.m_ammoArea->GetCostSoFar();
-				}
+			ammoVector.AddToTail( ammoPack );
+			ammoAreaVector.AddToTail( ammoFilter.m_ammoArea );
+		}
+	}
 
-				if ( tf_bot_debug_ammo_scavenging.GetBool() )
-				{
-					NDebugOverlay::Cross3D( ammoPack->WorldSpaceCenter(), 5.0f, 255, 100, 0, true, 999.9 );
-				}
-			}
+	CUtlVector< float > travelVector;
+	me->GetTravelDistances( me->GetArea(), ammoAreaVector, tf_bot_ammo_search_range.GetFloat(), me->GetLocomotionInterface()->GetStepHeight(), me->GetLocomotionInterface()->GetDeathDropHeight(), &travelVector );
+
+	CBaseEntity *closestAmmo = NULL;
+	float closestAmmoTravelDistance = FLT_MAX;
+	FOR_EACH_VEC( ammoVector, i )
+	{
+		if ( travelVector[i] < 0.0f )
+			continue;
+
+		if ( travelVector[i] < closestAmmoTravelDistance )
+		{
+			closestAmmo = ammoVector[i];
+			closestAmmoTravelDistance = travelVector[i];
+		}
+		if ( tf_bot_debug_ammo_scavenging.GetBool() )
+		{
+			NDebugOverlay::Cross3D( ammoVector[i]->WorldSpaceCenter(), 5.0f, 255, 255, 0, true, 999.9 );
 		}
 	}
 

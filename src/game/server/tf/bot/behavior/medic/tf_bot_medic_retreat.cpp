@@ -19,9 +19,8 @@ extern ConVar tf_bot_medic_follow_range;
 //---------------------------------------------------------------------------------------------
 ActionResult< CTFBot >	CTFBotMedicRetreat::OnStart( CTFBot *me, Action< CTFBot > *priorAction )
 {
-	CTFNavArea *homeArea = me->GetSpawnArea();
-
-	if ( homeArea == NULL )
+	const CTFBotArea homeArea = me->GetSpawnArea();
+	if ( !homeArea )
 	{
 		return Done( "No home area!" );
 	}

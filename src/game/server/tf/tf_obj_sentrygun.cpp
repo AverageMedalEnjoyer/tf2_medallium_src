@@ -2293,6 +2293,8 @@ void CObjectSentrygun::UpdateNavMeshCombatStatus( void )
 
 		UpdateLastKnownArea();
 
+		TFBotAreas_OnCombat( GetAbsOrigin(), 5 );
+
 		// only search up/down StepHeight as a cheap substitute for line of sight
 		CUtlVector< CNavArea * > nearbyAreaVector;
 		CollectSurroundingAreas( &nearbyAreaVector, GetLastKnownArea(), tf_nav_in_combat_range.GetFloat(), StepHeight, StepHeight );

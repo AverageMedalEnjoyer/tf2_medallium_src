@@ -44,7 +44,7 @@ CTFBotGetPasstimeJack::CTFBotGetPasstimeJack( void )
 class CPasstimeJackFilter : public INextBotFilter
 {
 public:
-	CPasstimeJackFilter( CTFBot *me ) : m_me( me ), m_area( NULL ) {}
+	CPasstimeJackFilter( CTFBot *me ) : m_me( me ) {}
 
 	bool IsSelected( const CBaseEntity *constCandidate ) const
 	{
@@ -66,12 +66,10 @@ public:
 		if ( pBall && pBall->GetCarrier() )
 			return false;
 
-		m_area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( candidate->WorldSpaceCenter() );
-		return ( m_area != NULL );
+		return (bool)m_me->GetAreaAt( candidate->WorldSpaceCenter(), 10000.0f );
 	}
 
 	CTFBot *m_me;
-	mutable CTFNavArea *m_area;
 };
 
 //---------------------------------------------------------------------------------------------
@@ -148,7 +146,7 @@ void CTFBotGetPasstimeJack::SelectScoreMethod( CTFBot *me )
 
 		m_backupPos = m_throwTarget + vAway * RandomFloat( 220.0f, 320.0f );
 
-		CNavArea *pArea = TheNavMesh->GetNearestNavArea( m_backupPos );
+		const CTFBotArea pArea = me->GetAreaAt( m_backupPos );
 		if ( pArea )
 			m_backupPos = pArea->GetCenter();
 	}
@@ -342,7 +340,7 @@ CBaseEntity *CTFBotGetPasstimeJack::SelectBestGoal( CTFBot *me )
 			continue;
 
 		// Don't choose goals that are too far above the nav mesh (e.g. incredibly high up goal in pass_brickyard)
-		CNavArea *pArea = TheNavMesh->GetNearestNavArea( pTrigger->WorldSpaceCenter() );
+		const CTFBotArea pArea = me->GetAreaAt( pTrigger->WorldSpaceCenter(), 10000.0f );
 		if ( pArea )
 		{
 			float flHeight = pTrigger->WorldSpaceCenter().z - pArea->GetCenter().z;
@@ -461,21 +459,20 @@ void CTFBotGetPasstimeJack::UpdateJackTarget( CTFBot *me )
 			CBaseEntity *pSpawn = FindBestBallSpawn( me );
 			if ( pSpawn )
 			{
-				CNavArea *pSpawnArea = TheNavMesh->GetNearestNavArea( pSpawn->GetAbsOrigin() );
+				const CTFBotArea pSpawnArea = me->GetAreaAt( pSpawn->GetAbsOrigin(), 1000.0f );
 				Vector goal = pSpawn->GetAbsOrigin();
 
 				if ( pSpawnArea )
 				{
-					CUtlVector< CNavArea * > nearby;
-					CollectSurroundingAreas( &nearby, pSpawnArea, 2500.0f,
+					CUtlVector< CTFBotAreaNearby > nearby;
+					me->CollectAreasAround( pSpawnArea, 2500.0f,
 						me->GetLocomotionInterface()->GetStepHeight(),
-						me->GetLocomotionInterface()->GetDeathDropHeight() );
+						me->GetLocomotionInterface()->GetDeathDropHeight(), &nearby );
 
 					if ( nearby.Count() > 0 )
 					{
 						// Pick a random area so bots spread out
-						CNavArea *pChosen = nearby[ RandomInt( 0, nearby.Count() - 1 ) ];
-						goal = pChosen->GetCenter();
+						goal = nearby[ RandomInt( 0, nearby.Count() - 1 ) ].m_area->GetCenter();
 					}
 				}
 
@@ -862,16 +859,15 @@ ActionResult< CTFBot > CTFBotFollowPasstimeJackCarrier::OnStart( CTFBot *me, Act
 		return Done( "No JACK carrier found" );
 
 	// Initial follow/chase position
-	CNavArea *pArea = TheNavMesh->GetNearestNavArea( m_carrier->WorldSpaceCenter() );
+	const CTFBotArea pArea = me->GetAreaAt( m_carrier->WorldSpaceCenter(), 1000.0f );
 	if ( pArea )
 	{
-		CUtlVector< CNavArea * > nearby;
-		CollectSurroundingAreas( &nearby, pArea, 250.0f,
+		CUtlVector< CTFBotAreaNearby > nearby;
+		me->CollectAreasAround( pArea, 250.0f,
 			me->GetLocomotionInterface()->GetStepHeight(),
-			me->GetLocomotionInterface()->GetDeathDropHeight() );
-
+			me->GetLocomotionInterface()->GetDeathDropHeight(), &nearby );
 		if ( nearby.Count() > 0 )
-			m_followPos = nearby[ RandomInt( 0, nearby.Count() - 1 ) ]->GetCenter();
+			m_followPos = nearby[ RandomInt( 0, nearby.Count() - 1 ) ].m_area->GetCenter();
 		else
 			m_followPos = m_carrier->WorldSpaceCenter();
 	}
@@ -1006,20 +1002,20 @@ ActionResult< CTFBot > CTFBotFollowPasstimeJackCarrier::Update( CTFBot *me, floa
 	if ( m_repathTimer.IsElapsed() || !m_path.IsValid() ||
 		 ( m_followPos - me->WorldSpaceCenter() ).LengthSqr() < ( kArrived * kArrived ) )
 	{
-		CNavArea *pArea = TheNavMesh->GetNearestNavArea( m_carrier->WorldSpaceCenter() );
+		const CTFBotArea pArea = me->GetAreaAt( m_carrier->WorldSpaceCenter(), 1000.0f );
 		if ( pArea )
 		{
-			CUtlVector< CNavArea * > nearby;
-			CollectSurroundingAreas( &nearby, pArea, 400.0f,
+			CUtlVector< CTFBotAreaNearby > nearby;
+			me->CollectAreasAround( pArea, 400.0f,
 				me->GetLocomotionInterface()->GetStepHeight(),
-				me->GetLocomotionInterface()->GetDeathDropHeight() );
+				me->GetLocomotionInterface()->GetDeathDropHeight(), &nearby );
 
-			CNavArea *pChosen = NULL;
+			CTFBotArea pChosen;
 			if ( nearby.Count() > 0 )
 			{
 				for ( int attempt = 0; attempt < 8; ++attempt )
 				{
-					CNavArea *pTest = nearby[ RandomInt( 0, nearby.Count() - 1 ) ];
+					const CTFBotArea pTest = nearby[ RandomInt( 0, nearby.Count() - 1 ) ].m_area;
 					float flDist = ( pTest->GetCenter() - m_carrier->WorldSpaceCenter() ).Length2D();
 					if ( flDist < 140.0f || flDist > 360.0f )
 						continue;
@@ -1045,7 +1041,7 @@ ActionResult< CTFBot > CTFBotFollowPasstimeJackCarrier::Update( CTFBot *me, floa
 					}
 				}
 				if ( !pChosen )
-					pChosen = nearby[ RandomInt( 0, nearby.Count() - 1 ) ];
+					pChosen = nearby[ RandomInt( 0, nearby.Count() - 1 ) ].m_area;
 			}
 
 			if ( pChosen )

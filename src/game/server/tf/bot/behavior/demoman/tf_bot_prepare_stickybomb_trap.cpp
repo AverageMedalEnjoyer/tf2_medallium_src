@@ -128,26 +128,25 @@ bool CTFBotPrepareStickybombTrap::IsPossible( CTFBot *me )
 		return false;
 	}
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
-	return myArea && myArea->GetEnemyInvasionAreaVector( me->GetTeamNumber() ).Count() > 0;
+	CUtlVector< CTFBotArea > invasionAreaVector;
+	me->GetArea()->CollectEnemyInvasionAreas( me->GetTeamNumber(), &invasionAreaVector );
+	return invasionAreaVector.Count() > 0;
 }
 
 
 //---------------------------------------------------------------------------------------------
 void CTFBotPrepareStickybombTrap::InitBombTargetAreas( CTFBot *me )
 {
-	const CUtlVector< CTFNavArea * > &invasionAreaVector = m_myArea->GetEnemyInvasionAreaVector( me->GetTeamNumber() );
-
 	// randomly shuffle the target areas
-	CUtlVector< CTFNavArea * > shuffleVector;
-	shuffleVector = invasionAreaVector;
+	CUtlVector< CTFBotArea > shuffleVector;
+	m_myArea->CollectEnemyInvasionAreas( me->GetTeamNumber(), &shuffleVector );
 	int n = shuffleVector.Count();
 	while( n > 1 )
 	{
 		int k = RandomInt( 0, n-1 );
 		n--;
 
-		CTFNavArea *tmp = shuffleVector[n];
+		const CTFBotArea tmp = shuffleVector[n];
 		shuffleVector[n] = shuffleVector[k];
 		shuffleVector[k] = tmp;
 	}
@@ -189,7 +188,7 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::OnStart( CTFBot *me, Action<
 		m_isFullReloadNeeded = false;
 	}
 
-	m_myArea = me->GetLastKnownArea();
+	m_myArea = me->GetArea();
 	if ( !m_myArea )
 	{
 		return Done( "No nav mesh" );
@@ -218,10 +217,10 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::Update( CTFBot *me, float in
 		return Done( "Taking too long - giving up" );
 	}
 
-	if ( me->GetLastKnownArea() && me->GetLastKnownArea() != m_myArea )
+	if ( me->GetArea() && me->GetArea() != m_myArea )
 	{
 		// we've moved
-		m_myArea = me->GetLastKnownArea();
+		m_myArea = me->GetArea();
 		InitBombTargetAreas( me );
 	}
 
@@ -268,7 +267,7 @@ ActionResult< CTFBot >	CTFBotPrepareStickybombTrap::Update( CTFBot *me, float in
 		int i;
 		for( i=0; i<m_bombTargetAreaVector.Count(); ++i )
 		{
-			CTFNavArea *targetArea = m_bombTargetAreaVector[i].m_area;
+			const CTFBotArea &targetArea = m_bombTargetAreaVector[i].m_area;
 
 			int desiredCount = tf_bot_stickybomb_density.GetFloat() * targetArea->GetSizeX() * targetArea->GetSizeY();
 			if ( desiredCount < 1 )

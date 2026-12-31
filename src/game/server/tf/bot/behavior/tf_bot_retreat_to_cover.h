@@ -30,11 +30,11 @@ private:
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
 
-	CTFNavArea *m_coverArea;
+	CTFBotArea m_coverArea;
 	CountdownTimer m_waitInCoverTimer;
 	CountdownTimer m_giveUpTimer;
 
-	CTFNavArea *FindCoverArea( CTFBot *me );
+	CTFBotArea FindCoverArea( CTFBot *me );
 };
 
 

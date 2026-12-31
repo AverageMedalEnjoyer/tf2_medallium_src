@@ -211,72 +211,6 @@ bool CTFBotDestroyEnemySentry::IsPossible( CTFBot *me )
 
 
 //---------------------------------------------------------------------------------------------
-class CFindSafeAttackArea : public ISearchSurroundingAreasFunctor
-{
-public:
-	CFindSafeAttackArea( CTFBot *me )
-	{
-		m_me = me;
-		m_attackSpot = me->GetAbsOrigin();
-		m_foundAttackSpot = false;
-
-		CObjectSentrygun *sentry = me->GetEnemySentry();
-		if ( sentry )
-		{
-			sentry->UpdateLastKnownArea();
-			m_sentryArea = (CTFNavArea *)sentry->GetLastKnownArea();
-		}
-		else
-		{
-			m_sentryArea = NULL;
-		}
-	}
-
-	virtual bool operator() ( CNavArea *area, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		if ( !m_sentryArea )
-		{
-			return false;
-		}
-
-		if ( area->IsPotentiallyVisible( m_sentryArea ) )
-		{
-			// try the center first
-			m_attackSpot = area->GetCenter();
-
-			const int maxTries = 5;
-			for( int i=0; i<maxTries; ++i )
-			{
-				if ( m_me->IsLineOfFireClear( m_attackSpot + m_me->GetClassEyeHeight(), m_me->GetEnemySentry() ) )
-				{
-					if ( ( m_attackSpot - m_me->GetEnemySentry()->GetAbsOrigin() ).IsLengthGreaterThan( 1.1f * SENTRY_MAX_RANGE ) )
-					{
-						// found our attack spot
-						m_foundAttackSpot = true;
-						return false;
-					}
-				}
-
-				m_attackSpot = area->GetRandomPoint();
-			}
-		}
-
-		return true;
-	}
-
-
-	CTFBot *m_me;
-	CTFNavArea *m_sentryArea;
-	Vector m_attackSpot;
-	bool m_foundAttackSpot;
-
-	Vector m_splashFromSpot;
-	Vector m_splashToSpot;
-	bool m_foundSplashSpot;
-};
-
-
-//---------------------------------------------------------------------------------------------
 void CTFBotDestroyEnemySentry::ComputeSafeAttackSpot( CTFBot *me )
 {
 	m_hasSafeAttackSpot = false;	
@@ -287,172 +221,64 @@ void CTFBotDestroyEnemySentry::ComputeSafeAttackSpot( CTFBot *me )
 		return;
 	}
 
-	sentry->UpdateLastKnownArea();
-
-	CTFNavArea *sentryArea = (CTFNavArea *)sentry->GetLastKnownArea();
-	if ( sentryArea == NULL )
+	const CTFBotArea sentryArea = me->GetAreaOf( sentry );
+	if ( !sentryArea )
 	{
 		return;
 	}
 
-	NavAreaCollector collector( true );
-	sentryArea->ForAllPotentiallyVisibleAreas( collector );
-
-	int i;
-	CUtlVector< CTFNavArea * > beyondSentryRangeVector;
-	for( i=0; i<collector.m_area.Count(); ++i )
+	CUtlVector< CTFBotArea > beyondSentryRangeVector;
+	CUtlVector< CTFBotArea > attackSentryVector;
+	for( int i=0; i<me->GetAreaCount(); ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)collector.m_area[i];
+		const CTFBotArea area = me->GetAreaByIndex( i );
+		if ( !area || !me->IsAreaUsable( area ) || !area->IsReachableByTeam( me->GetTeamNumber() ) )
+			continue;
 
 		Vector wayOut = ( area->GetCenter() - sentryArea->GetCenter() ) + area->GetCenter();
-
 		Vector farthestFromSentry;
-		area->GetClosestPointOnArea( wayOut, &farthestFromSentry ); 
+		area->GetClosestPointOnArea( wayOut, &farthestFromSentry );
+		if ( ( farthestFromSentry - sentry->GetAbsOrigin() ).IsLengthLessThan( SENTRY_MAX_RANGE ) )
+			continue;
 
-		if ( ( farthestFromSentry - sentry->GetAbsOrigin() ).IsLengthGreaterThan( SENTRY_MAX_RANGE ) )
-		{
-			// at least some of this area is out of sentry range
-			beyondSentryRangeVector.AddToTail( area );
-
-			if ( tf_bot_debug_destroy_enemy_sentry.GetBool() )
-			{
-				area->DrawFilled( 0, 255, 0, 255, 60.0f, true, 1.0f );
-			}
-		}
-	}
-
-
-	CUtlVector< CTFNavArea * > attackSentryVector;
-	for( i=0; i<beyondSentryRangeVector.Count(); ++i )
-	{
-		CTFNavArea *area = beyondSentryRangeVector[i];
-
+		// at least some of this area is out of sentry range
 		Vector closestToSentry;
 		area->GetClosestPointOnArea( sentry->GetAbsOrigin(), &closestToSentry );
-
-		if ( ( closestToSentry - sentry->GetAbsOrigin() ).IsLengthLessThan( 1.5f * SENTRY_MAX_RANGE ) )
-		{
-			// good attack range
-			attackSentryVector.AddToTail( area );
-
-			if ( tf_bot_debug_destroy_enemy_sentry.GetBool() )
-			{
-				area->DrawFilled( 100, 255, 0, 255, 60.0f );
-			}
-		}
-	}
-
-
-	if ( beyondSentryRangeVector.Count() == 0 )
-	{
-		// no safe areas at all
-		m_hasSafeAttackSpot = false;
-		return;
-	}
-
-	CUtlVector< CTFNavArea * > *safeAreaVector;
-
-	if ( attackSentryVector.Count() == 0 )
-	{
-		// no good close-in attack areas, choose from farther away set
-		safeAreaVector = &beyondSentryRangeVector;
-	}
-	else
-	{
-		// for now, just pick a random spot
-		safeAreaVector = &attackSentryVector;
+		const bool isGoodAttackRange = ( closestToSentry - sentry->GetAbsOrigin() ).IsLengthLessThan( 1.5f * SENTRY_MAX_RANGE );
+		( isGoodAttackRange ? attackSentryVector : beyondSentryRangeVector ).AddToTail( area );
 	}
 
 	// TODO: find closest and least combat-hot area
-	CTFNavArea *safeArea = safeAreaVector->Element( RandomInt( 0, safeAreaVector->Count()-1 ) );
+	CTFBotArea safeArea = TFBotAreas_PickVisible( &attackSentryVector, sentryArea );
+	if ( !safeArea )
+	{
+		// no good close-in attack areas, choose from farther away set
+		safeArea = TFBotAreas_PickVisible( &beyondSentryRangeVector, sentryArea );
+	}
+	if ( !safeArea )
+	{
+		// no safe areas at all
+		return;
+	}
 
 	m_safeAttackSpot = safeArea->GetRandomPoint();
 	m_hasSafeAttackSpot = true;
 
 	if ( tf_bot_debug_destroy_enemy_sentry.GetBool() )
 	{
-		safeArea->DrawFilled( 255, 255, 0, 255, 60.0f );
 		NDebugOverlay::Cross3D( m_safeAttackSpot, 10.0f, 255, 0, 0, true, 60.0f );
 	}
 }
 
 
 //---------------------------------------------------------------------------------------------
-class FindSafeSentryApproachAreaScan : public ISearchSurroundingAreasFunctor
+static bool IsInFireOfSentry( CObjectSentrygun *sentry, const CTFBotArea &sentryArea, const CTFBotArea &area )
 {
-public:
-	FindSafeSentryApproachAreaScan( CTFBot *me )
-	{
-		m_me = me;
-
-		m_isEscaping = false;
-
-		CTFNavArea *myArea = me->GetLastKnownArea();
-		if ( myArea && myArea->IsTFMarked() )
-		{
-			// I'm standing in a danger area - escape!
-			m_isEscaping = true;
-		}
-	}
-
-	virtual bool operator() ( CNavArea *baseArea, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		if ( m_isEscaping )
-		{
-			if ( !area->IsTFMarked() )
-			{
-				// found safe area - use it
-				m_approachAreaVector.AddToTail( area );
-				return false;
-			}
-		}
-		else
-		{
-			if ( area->IsTFMarked() && priorArea )
-			{
-				// we just stepped into sentry fire - keep the area one step prior
-				m_approachAreaVector.AddToTail( (CTFNavArea *)priorArea );
-			}
-		}
-
-		return true;
-	}
-
-	// return true if 'adjArea' should be included in the ongoing search
-	virtual bool ShouldSearch( CNavArea *baseAdjArea, CNavArea *baseCurrentArea, float travelDistanceSoFar ) 
-	{
-		CTFNavArea *area = (CTFNavArea *)baseCurrentArea;
-
-		if ( !m_isEscaping )
-		{
-			// don't search beyond sentry danger areas (but step into them)
-			if ( area->IsTFMarked() )
-			{
-				return false;
-			}
-		}
-
-		return m_me->GetLocomotionInterface()->IsAreaTraversable( baseAdjArea );
-	}
-
-	// Invoked after the search has completed
-	virtual void PostSearch( void )
-	{
-		if ( tf_bot_debug_destroy_enemy_sentry.GetBool() )
-		{
-			for( int i=0; i<m_approachAreaVector.Count(); ++i )
-			{
-				m_approachAreaVector[i]->DrawFilled( 0, 255, 0, 255, 60.0f );
-			}
-		}
-	}
-
-	CTFBot *m_me;
-	CUtlVector< CTFNavArea * > m_approachAreaVector;
-	bool m_isEscaping;
-};
+	// need to use completely visible so the partially visible areas are used as corner-fighting spots
+	Vector close;
+	area->GetClosestPointOnArea( sentry->GetAbsOrigin(), &close );
+	return ( sentry->GetAbsOrigin() - close ).IsLengthLessThan( SENTRY_MAX_RANGE ) && sentryArea->IsCompletelyVisible( area );
+}
 
 
 //---------------------------------------------------------------------------------------------
@@ -467,46 +293,45 @@ void CTFBotDestroyEnemySentry::ComputeCornerAttackSpot( CTFBot *me )
 		return;
 	}
 	
-	sentry->UpdateLastKnownArea();
-	CTFNavArea *sentryArea = (CTFNavArea *)sentry->GetLastKnownArea();
-
+	const CTFBotArea sentryArea = me->GetAreaOf( sentry );
 	if ( !sentryArea )
 	{
 		return;
 	}
 
-	// mark all areas this sentry can potentially fire upon
-	// need to use completely visible so the partially visible areas are used as corner-fighting spots
-	NavAreaCollector sentryDanger;
-	sentryArea->ForAllCompletelyVisibleAreas( sentryDanger );
+	// find nearby area adjacent to area that is in enemy sentry fire field
+	const float farthest = 5000.0f;
+	const int enough = 10;
+	const bool isEscaping = IsInFireOfSentry( sentry, sentryArea, me->GetArea() );
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( me->GetArea(), farthest, FLT_MAX, FLT_MAX, &nearbyAreaVector );
 
-	CTFNavArea::MakeNewTFMarker();
-	for( int i=0; i<sentryDanger.m_area.Count(); ++i )
+	CUtlVector< CTFBotArea > approachAreaVector;
+	for( int i=0; i<nearbyAreaVector.Count() && approachAreaVector.Count() < ( isEscaping ? 1 : enough ); ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)sentryDanger.m_area[i];
+		const CTFBotArea &area = nearbyAreaVector[i].m_area;
+		if ( !me->IsAreaUsable( area ) || IsInFireOfSentry( sentry, sentryArea, area ) )
+			continue;
 
-		Vector close;
-		area->GetClosestPointOnArea( sentry->GetAbsOrigin(), &close );
-
-		if ( ( sentry->GetAbsOrigin() - close ).IsLengthLessThan( SENTRY_MAX_RANGE ) )
+		CUtlVector< CTFBotArea > adjacentAreaVector;
+		if ( !isEscaping )
 		{
-			area->TFMark();
-
-			if ( tf_bot_debug_destroy_enemy_sentry.GetBool() )
-			{
-				area->DrawFilled( 255, 0, 0, 255, 60.0f );
-			}
+			area->CollectAdjacentAreas( &adjacentAreaVector );
+		}
+		bool isNextToFire = isEscaping;
+		for( int j=0; j<adjacentAreaVector.Count() && !isNextToFire; ++j )
+		{
+			isNextToFire = IsInFireOfSentry( sentry, sentryArea, adjacentAreaVector[j] );
+		}
+		if ( isNextToFire )
+		{
+			approachAreaVector.AddToTail( area );
 		}
 	}
 
-
-	// find nearby area adjacent to area that is in enemy sentry fire field
-	FindSafeSentryApproachAreaScan scan( me );
-	SearchSurroundingAreas( me->GetLastKnownArea(), scan );
-
-	if ( scan.m_approachAreaVector.Count() > 0 )
+	if ( approachAreaVector.Count() > 0 )
 	{
-		CTFNavArea *safeArea = scan.m_approachAreaVector[ RandomInt( 0, scan.m_approachAreaVector.Count()-1 ) ];
+		const CTFBotArea safeArea = approachAreaVector[ RandomInt( 0, approachAreaVector.Count()-1 ) ];
 
 		// try to avoid picking a spot where sentry can attack us
 		const int retryCount = 25;
@@ -543,14 +368,6 @@ ActionResult< CTFBot >	CTFBotDestroyEnemySentry::OnStart( CTFBot *me, Action< CT
 	m_isAttackingSentry = false;
 	m_wasUber = false;
 
-/*
-	// find a spot to attack the sentry out of its range
-	CFindSafeAttackArea find( me );
-	SearchSurroundingAreas( me->GetLastKnownArea(), find, 1.5f * SENTRY_MAX_RANGE );
-
-	m_hasSafeAttackSpot = find.m_foundAttackSpot;
-	m_safeAttackSpot = find.m_attackSpot;
-*/
 
 	if ( me->IsPlayerClass( TF_CLASS_DEMOMAN ) )
 	{
@@ -596,12 +413,7 @@ ActionResult< CTFBot >	CTFBotDestroyEnemySentry::Update( CTFBot *me, float inter
 
 			// we just became uber - are we close enough to rush the sentry?
 			const float maxRushDistance = 500.0f;
-			CTFBotPathCost cost( me, FASTEST_ROUTE );
-			float travelDistance = NavAreaTravelDistance( me->GetLastKnownArea(), 
-														  m_targetSentry->GetLastKnownArea(), 
-														  cost, maxRushDistance );
-
-			if ( travelDistance >= 0.0f )
+			if ( me->GetTravelDistance( me->GetArea(), me->GetAreaOf( m_targetSentry ), maxRushDistance ) >= 0.0f )
 			{
 				return SuspendFor( new CTFBotUberAttackEnemySentry( m_targetSentry ), "Go get it!" );
 			}

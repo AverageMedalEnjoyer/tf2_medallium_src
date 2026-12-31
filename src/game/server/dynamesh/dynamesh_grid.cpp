@@ -109,6 +109,7 @@ int CDynamesh::NearestSquare( const Vector &vecPoint, float flMaxDistance, float
 // tell the view to redraw it
 void CDynamesh::Touched( const DynaSquare_t &square )
 {
+	m_nShapeStamp++;
 	// shared corners, could be the next block
 	const int nX0 = MAX( 0, square.m_nX - 1 ) / DYNA_BLOCK_SIDE, nX1 = MIN( DYNA_GRID_SIDE - 1, square.m_nX + 1 ) / DYNA_BLOCK_SIDE;
 	const int nY0 = MAX( 0, square.m_nY - 1 ) / DYNA_BLOCK_SIDE, nY1 = MIN( DYNA_GRID_SIDE - 1, square.m_nY + 1 ) / DYNA_BLOCK_SIDE;

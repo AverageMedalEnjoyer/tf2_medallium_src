@@ -36,8 +36,8 @@ public:
 	virtual const char *GetName( void ) const	{ return "SeekAndDestroy"; };
 
 private:
-	CTFNavArea *m_goalArea;
-	CTFNavArea *ChooseGoalArea( CTFBot *me );
+	CTFBotArea m_goalArea;
+	CTFBotArea ChooseGoalArea( CTFBot *me );
 	bool m_isPointLocked;
 
 	bool m_isOnlyBehavior;

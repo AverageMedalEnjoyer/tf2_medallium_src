@@ -27,7 +27,7 @@ private:
 	float m_maxTravelDistance;
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
-	CTFNavArea *m_vantageArea;
+	CTFBotArea m_vantageArea;
 };
 
 #endif // TF_BOT_MOVE_TO_VANTAGE_POINT_H

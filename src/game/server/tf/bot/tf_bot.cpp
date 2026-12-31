@@ -175,7 +175,7 @@ static void FindBlastJumpDirections( const Vector &origin, float sideClearance, 
 void UpdateBlastJumpSpotGeneration()
 {
 	static char s_mapName[ MAX_PATH ] = "";
-	static int s_areaCount = 0;
+	static int s_listID = 0;
 	static int s_nextArea = 0;
 	static int s_lastFrame = -1;
 
@@ -185,10 +185,10 @@ void UpdateBlastJumpSpotGeneration()
 	s_lastFrame = gpGlobals->framecount;
 
 	const char *mapName = STRING( gpGlobals->mapname );
-	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_areaCount != TheNavAreas.Count() )
+	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_listID != TFBotAreas_ListID() )
 	{
 		Q_strncpy( s_mapName, mapName, sizeof( s_mapName ) );
-		s_areaCount = TheNavAreas.Count();
+		s_listID = TFBotAreas_ListID();
 		s_nextArea = 0;
 		g_BlastJumpSpots.RemoveAll();
 		g_bBlastJumpSpotsReady = false;
@@ -197,9 +197,11 @@ void UpdateBlastJumpSpotGeneration()
 	if ( g_bBlastJumpSpotsReady )
 		return;
 
-	for ( int n = 0; n < tf_bot_blastjump_gen_per_frame.GetInt() && s_nextArea < TheNavAreas.Count(); ++n, ++s_nextArea )
+	for ( int n = 0; n < tf_bot_blastjump_gen_per_frame.GetInt() && s_nextArea < TFBotAreas_Count(); ++n, ++s_nextArea )
 	{
-		CNavArea *area = TheNavAreas[ s_nextArea ];
+		const CTFBotArea area = TFBotAreas_Get( s_nextArea );
+		if ( !area || area->IsHarsh() )
+			continue;
 
 		const int maxSamples = 4;
 		const int samples = clamp( (int)( area->GetSizeX() * area->GetSizeY() / Square( 2.0f * kMinSpotSeparation ) ), 1, maxSamples );
@@ -240,7 +242,7 @@ void UpdateBlastJumpSpotGeneration()
 		}
 	}
 
-	if ( s_nextArea >= TheNavAreas.Count() )
+	if ( s_nextArea >= TFBotAreas_Count() )
 	{
 		g_bBlastJumpSpotsReady = true;
 		DevMsg( "TFBot: Generated %d blast-jump spots\n", g_BlastJumpSpots.Count() );
@@ -403,7 +405,7 @@ static bool IsInsideCaptureArea( const Vector &pos )
 static void UpdateEngineerBuildSpotGeneration()
 {
 	static char s_mapName[ MAX_PATH ] = "";
-	static int s_areaCount = 0;
+	static int s_listID = 0;
 	static int s_nextArea = 0;
 	static int s_lastFrame = -1;
 
@@ -416,10 +418,10 @@ static void UpdateEngineerBuildSpotGeneration()
 	s_lastFrame = gpGlobals->framecount;
 
 	const char *mapName = STRING( gpGlobals->mapname );
-	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_areaCount != TheNavAreas.Count() )
+	if ( Q_stricmp( s_mapName, mapName ) != 0 || s_listID != TFBotAreas_ListID() )
 	{
 		Q_strncpy( s_mapName, mapName, sizeof( s_mapName ) );
-		s_areaCount = TheNavAreas.Count();
+		s_listID = TFBotAreas_ListID();
 		s_nextArea = 0;
 		s_engineerBuildSpots.RemoveAll();
 		s_engineerBuildSpotsReady = false;
@@ -429,9 +431,11 @@ static void UpdateEngineerBuildSpotGeneration()
 		return;
 
 	const int areasPerFrame = 25;
-	for ( int n = 0; n < areasPerFrame && s_nextArea < TheNavAreas.Count(); ++n, ++s_nextArea )
+	for ( int n = 0; n < areasPerFrame && s_nextArea < TFBotAreas_Count(); ++n, ++s_nextArea )
 	{
-		CTFNavArea *area = (CTFNavArea *)TheNavAreas[ s_nextArea ];
+		const CTFBotArea area = TFBotAreas_Get( s_nextArea );
+		if ( !area || area->IsHarsh() )
+			continue;
 
 		if ( area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED ) || area->HasAttributeTF( TF_NAV_SPAWN_ROOM_BLUE ) )
 			continue;
@@ -469,7 +473,7 @@ static void UpdateEngineerBuildSpotGeneration()
 		}
 	}
 
-	if ( s_nextArea >= TheNavAreas.Count() )
+	if ( s_nextArea >= TFBotAreas_Count() )
 	{
 		s_engineerBuildSpotsReady = true;
 		DevMsg( "TFBot: Generated %d engineer build spots\n", s_engineerBuildSpots.Count() );
@@ -576,7 +580,7 @@ bool FindNearestUsableEngineerBuildSpot( CTFBot *me, const Vector &objective, Ve
 	float objectiveIncursion = -1.0f;
 	if ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP )
 	{
-		CTFNavArea *objectiveArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( objective, false, 500.0f, true );
+		const CTFBotArea objectiveArea = me->GetAreaAt( objective, 500.0f );
 		if ( objectiveArea )
 			objectiveIncursion = objectiveArea->GetIncursionDistance( myTeam );
 	}
@@ -639,7 +643,7 @@ bool FindNearestUsableEngineerBuildSpot( CTFBot *me, const Vector &objective, Ve
 
 		if ( objectiveIncursion >= 0.0f )
 		{
-			CTFNavArea *spotArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( spot.m_origin, false, 120.0f, true );
+			const CTFBotArea spotArea = me->GetAreaAt( spot.m_origin, 120.0f );
 			if ( !spotArea )
 				continue;
 
@@ -2233,7 +2237,7 @@ CTFBot::CTFBot()
 
 	m_dynaGoal = vec3_origin;
 	m_costRouteType = m_dynaRouteType = DEFAULT_ROUTE;
-	m_isFollowingDynamesh = m_didAskDynamesh = m_isGoingForAir = m_isDynameshLow = m_isNearDynameshGap = m_canNavReachGoal = false;
+	m_isFollowingDynamesh = m_didAskDynamesh = m_wasAskingDynamesh =  m_isGoingForAir = m_isDynameshLow = m_isNearDynameshGap = m_canNavReachGoal = false;
 	m_deathSpotTimer.Invalidate();
 
 	m_spawnArea = NULL;
@@ -2482,9 +2486,9 @@ void CTFBot::PhysicsSimulate( void )
 		}
 	}
 
-	if ( m_spawnArea == NULL )
+	if ( !m_spawnArea )
 	{
-		m_spawnArea = GetLastKnownArea();
+		m_spawnArea = GetArea();
 	}
 
 	if ( HasAttribute( CTFBot::ALWAYS_CRIT ) && !m_Shared.InCond( TF_COND_CRITBOOSTED_USER_BUFF ) )
@@ -2704,9 +2708,9 @@ bool CTFBot::IsAdvantageousEngagement( const CKnownEntity *threat ) const
 
 
 //-----------------------------------------------------------------------------------------------------
-static bool IsInOwnSpawnRoom( CBaseCombatCharacter *who )
+static bool IsInOwnSpawnRoom( const CTFBot *me, CBaseEntity *who )
 {
-	CTFNavArea *area = (CTFNavArea *)who->GetLastKnownArea();
+	const CTFBotArea area = me->GetAreaOf( who );
 	return area && area->HasAttributeTF( who->GetTeamNumber() == TF_TEAM_RED ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE );
 }
 
@@ -2717,11 +2721,11 @@ bool CTFBot::IsWaitingForSetup( const CKnownEntity *threat ) const
 	if ( !TFGameRules()->InSetup() )
 		return false;
 
-	if ( IsInOwnSpawnRoom( const_cast< CTFBot * >( this ) ) )
+	if ( IsInOwnSpawnRoom( this, const_cast< CTFBot * >( this ) ) )
 		return true;
 
 	CBaseCombatCharacter *enemy = ( threat && threat->GetEntity() ) ? threat->GetEntity()->MyCombatCharacterPointer() : NULL;
-	return enemy && IsInOwnSpawnRoom( enemy );
+	return enemy && IsInOwnSpawnRoom( this, enemy );
 }
 
 
@@ -3836,8 +3840,7 @@ CTeamControlPoint *CTFBot::SelectPointToCapture( CUtlVector< CTeamControlPoint *
 	for( int i=0; i<captureVector->Count(); ++i )
 	{
 		CTeamControlPoint *point = captureVector->Element(i);
-		CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-
+		const CTFBotArea pointArea = GetPointArea( point );
 		if ( !pointArea )
 		{
 			continue;
@@ -4228,15 +4231,13 @@ bool CTFBot::IsAnyPointBeingCaptured( void ) const
 // Return true if we are within a short travel distance of the current point
 bool CTFBot::IsNearPoint( CTeamControlPoint *point ) const
 {
-	CTFNavArea *myArea = GetLastKnownArea();
-
+	const CTFBotArea myArea = GetArea();
 	if ( !myArea || !point )
 	{
 		return false;
 	}
 
-	CTFNavArea *pointArea = TheTFNavMesh()->GetControlPointCenterArea( point->GetPointIndex() );
-
+	const CTFBotArea pointArea = GetPointArea( point );
 	if ( !pointArea )
 	{
 		return false;
@@ -4320,25 +4321,19 @@ void CTFBot::SetupSniperSpotAccumulation( void )
 	int enemyTeam = ( myTeam == TF_TEAM_BLUE ) ? TF_TEAM_RED : TF_TEAM_BLUE;
 
 	bool isDefendingPoint = false;
-	CTFNavArea *goalEntityArea = NULL;
+	CTFBotArea goalEntityArea;
 
 	if ( TFGameRules()->GetGameType() == TF_GAMETYPE_ESCORT )
 	{
 		// the cart is owned by the invaders
 		isDefendingPoint = ( goalEntity->GetTeamNumber() != myTeam );
 
-		// Note(misyl): This GETNAVAREA_CHECK_GROUND (raw flag) was wrong, and is mapped to a bool of 'anyZ'.
-		//   -> goalEntityArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( goalEntity->WorldSpaceCenter(), GETNAVAREA_CHECK_GROUND, 500.0f );
-		// Changed to fix, but maintaining the "anyZ" for compat.
-		const bool bAnyZ = true; // compat.
-		const bool bCheckLOS = false;
-		const bool bCheckGround = true;
-		goalEntityArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( goalEntity->WorldSpaceCenter(), bAnyZ, 500.0f, bCheckLOS, bCheckGround );
+		goalEntityArea = GetAreaAt( goalEntity->WorldSpaceCenter(), 500.0f );
 	}
 	else
 	{
 		isDefendingPoint = ( GetMyControlPoint()->GetOwner() == myTeam );
-		goalEntityArea = TheTFNavMesh()->GetControlPointCenterArea( GetMyControlPoint()->GetPointIndex() );
+		goalEntityArea = GetPointArea( GetMyControlPoint() );
 	}
 
 	// we are sniping a different control point - setup for new point accumulation
@@ -4350,11 +4345,11 @@ void CTFBot::SetupSniperSpotAccumulation( void )
 		return;
 	}
 
-	for( int i=0; i<TheNavAreas.Count(); ++i )
+	for( int i=0; i<GetAreaCount(); ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)TheNavAreas[i];
+		const CTFBotArea area = GetAreaByIndex( i );
 
-		if ( !area->IsReachableByTeam( myTeam ) || !area->IsReachableByTeam( enemyTeam ) )
+		if ( !area || area->IsHarsh() || !area->IsReachableByTeam( myTeam ) || !area->IsReachableByTeam( enemyTeam ) )
 		{
 			continue;
 		}
@@ -4494,86 +4489,61 @@ void CTFBot::ClearSniperSpots( void )
 
 
 //---------------------------------------------------------------------------------------------
-class CCollectReachableObjects : public ISearchSurroundingAreasFunctor
+struct ReachableObject_t
 {
-public:
-	CCollectReachableObjects( const CTFBot *me, float maxRange, const CUtlVector< CHandle< CBaseEntity > > &potentialVector, CUtlVector< CHandle< CBaseEntity > > *collectionVector ) : m_potentialVector( potentialVector )
-	{
-		m_me = me;
-		m_maxRange = maxRange;
-		m_collectionVector = collectionVector;
-	}
-
-	virtual bool operator() ( CNavArea *area, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		// do any of the potential objects overlap this area?
-		FOR_EACH_VEC( m_potentialVector, it )
-		{
-			CBaseEntity *obj = m_potentialVector[ it ];
-
-			if ( obj && area->Contains( obj->WorldSpaceCenter() ) )
-			{
-				// reachable - keep it
-				if ( !m_collectionVector->HasElement( obj ) )
-				{
-					m_collectionVector->AddToTail( obj );
-				}
-			}
-		}
-		return true;
-	}
-
-	virtual bool ShouldSearch( CNavArea *adjArea, CNavArea *currentArea, float travelDistanceSoFar )
-	{
-		if ( adjArea->IsBlocked( m_me->GetTeamNumber() ) )
-		{
-			return false;
-		}
-
-		if ( travelDistanceSoFar > m_maxRange )
-		{
-			// too far away
-			return false;
-		}
-
-		return currentArea->IsContiguous( adjArea );
-	}
-
-	const CTFBot *m_me;
-	float m_maxRange;
-	const CUtlVector< CHandle< CBaseEntity > > &m_potentialVector;
-	CUtlVector< CHandle< CBaseEntity > > *m_collectionVector;
+	CBaseEntity *m_object;
+	float m_travel;
 };
+
+static int CompareTravel( const ReachableObject_t *a, const ReachableObject_t *b )
+{
+	return ( a->m_travel < b->m_travel ) ? -1 : ( a->m_travel > b->m_travel ) ? 1 : 0;
+}
 
 
 //
-// Search outwards from startSearchArea and collect all reachable objects from the given list that pass the given filter
-// Items in selectedObjectVector will be approximately sorted in nearest-to-farthest order (because of SearchSurroundingAreas)
+// Collect all objects from the given list that pass the given filter and can be reached from startSearchArea, closest first
 //
 void CTFBot::SelectReachableObjects( const CUtlVector< CHandle< CBaseEntity > > &candidateObjectVector, 
 									 CUtlVector< CHandle< CBaseEntity > > *selectedObjectVector, 
 									 const INextBotFilter &filter, 
-									 CNavArea *startSearchArea, 
+									 const CTFBotArea &startSearchArea,
 									 float maxRange ) const
 {
-	if ( startSearchArea == NULL || selectedObjectVector == NULL )
+	if ( !startSearchArea || selectedObjectVector == NULL )
 		return;
 
 	selectedObjectVector->RemoveAll();
 
-	// filter candidate objects
-	CUtlVector< CHandle< CBaseEntity > > filteredObjectVector;
+	CUtlVector< ReachableObject_t > objects;
+	CUtlVector< CTFBotArea > areas;
 	for( int i=0; i<candidateObjectVector.Count(); ++i )
 	{
-		if ( filter.IsSelected( candidateObjectVector[i] ) )
+		CBaseEntity *object = candidateObjectVector[i];
+		if ( object && ( object->WorldSpaceCenter() - startSearchArea->GetCenter() ).IsLengthLessThan( maxRange + 200.0f ) && filter.IsSelected( object ) )
 		{
-			filteredObjectVector.AddToTail( candidateObjectVector[i] );
+			ReachableObject_t candidate = { object, -1.0f };
+			objects.AddToTail( candidate );
+			areas.AddToTail( GetAreaAt( object->WorldSpaceCenter() ) );
 		}
 	}
 
-	// only keep those that are reachable by us
-	CCollectReachableObjects collector( this, maxRange, filteredObjectVector, selectedObjectVector );
-	SearchSurroundingAreas( startSearchArea, collector );
+	CUtlVector< float > travel;
+	GetTravelDistances( startSearchArea, areas, maxRange, FLT_MAX, FLT_MAX, &travel );
+	FOR_EACH_VEC_BACK( objects, i )
+	{
+		objects[i].m_travel = travel[i];
+		if ( travel[i] < 0.0f )
+		{
+			objects.FastRemove( i );
+		}
+	}
+
+	objects.Sort( CompareTravel );
+	FOR_EACH_VEC( objects, i )
+	{
+		selectedObjectVector->AddToTail( objects[i].m_object );
+	}
 }
 
 
@@ -4780,39 +4750,6 @@ bool CTFBot::IsDebugFilterMatch( const char *name ) const
 }
 
 
-//-----------------------------------------------------------------------------------------------------
-class CFindClosestPotentiallyVisibleAreaToPos
-{
-public:
-	CFindClosestPotentiallyVisibleAreaToPos( const Vector &pos )
-	{
-		m_pos = pos;
-		m_closeArea = NULL;
-		m_closeRangeSq = FLT_MAX;
-	}
-
-	bool operator() ( CNavArea *baseArea )
-	{
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		Vector close;
-		area->GetClosestPointOnArea( m_pos, &close );
-
-		float rangeSq = ( close - m_pos ).LengthSqr();
-		if ( rangeSq < m_closeRangeSq )
-		{
-			m_closeArea = area;
-			m_closeRangeSq = rangeSq;
-		}
-
-		return true;
-	}
-
-	Vector m_pos;
-	CTFNavArea *m_closeArea;
-	float m_closeRangeSq;
-};
-
 
 //-----------------------------------------------------------------------------------------------------
 // Update our view to watch where members of the given team will be coming from
@@ -4826,7 +4763,7 @@ void CTFBot::UpdateLookingAroundForIncomingPlayers( bool lookForEnemies )
 
 	float minGazeRange = m_Shared.InCond( TF_COND_ZOOMED ) ? 750.0f : 150.0f;
 
-	CTFNavArea *myArea = GetLastKnownArea();
+	const CTFBotArea myArea = GetArea();
 	if ( myArea )
 	{
 		int team = GetTeamNumber();
@@ -4838,7 +4775,8 @@ void CTFBot::UpdateLookingAroundForIncomingPlayers( bool lookForEnemies )
 			team = GetEnemyTeam( team );
 		}
 
-		const CUtlVector< CTFNavArea * > &invasionAreaVector = myArea->GetEnemyInvasionAreaVector( team );
+		CUtlVector< CTFBotArea > invasionAreaVector;
+		myArea->CollectEnemyInvasionAreas( team, &invasionAreaVector );
 
 		if ( invasionAreaVector.Count() > 0 )
 		{
@@ -4934,14 +4872,21 @@ void CTFBot::UpdateLookingAroundForEnemies( void )
 		if ( !IsPlayerClass( TF_CLASS_SNIPER ) )
 		{
 			// look toward potentially visible area nearest the last known position
-			CTFNavArea *myArea = GetLastKnownArea();
+			const CTFBotArea myArea = GetArea();
 			if ( myArea )
 			{
-				const CTFNavArea *closeArea = NULL;
-				CFindClosestPotentiallyVisibleAreaToPos find( known->GetLastKnownPosition() );
-				myArea->ForAllPotentiallyVisibleAreas( find );
-
-				closeArea = find.m_closeArea;
+				CTFBotArea closeArea;
+				CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+				CollectAreasAround( GetAreaAt( known->GetLastKnownPosition() ), 1000.0f, FLT_MAX, FLT_MAX, &nearbyAreaVector );
+				const int mostLooks = 30;
+				for( int i=0; i<nearbyAreaVector.Count() && i<mostLooks; ++i )
+				{
+					if ( nearbyAreaVector[i].m_area->IsPotentiallyVisible( myArea ) )
+					{
+						closeArea = nearbyAreaVector[i].m_area;
+						break;
+					}
+				}
 
 				if ( closeArea )
 				{
@@ -4989,51 +4934,42 @@ void CTFBot::UpdateLookingAroundForEnemies( void )
 
 
 //---------------------------------------------------------------------------------------------
-class CFindVantagePoint : public ISearchSurroundingAreasFunctor
-{
-public:
-	CFindVantagePoint( int enemyTeamIndex )
-	{
-		m_enemyTeamIndex = enemyTeamIndex;
-		m_vantageArea = NULL;
-	}
-
-	virtual bool operator() ( CNavArea *baseArea, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		CTeam *enemyTeam = GetGlobalTeam( m_enemyTeamIndex );
-		for( int i=0; i<enemyTeam->GetNumPlayers(); ++i )
-		{
-			CTFPlayer *enemy = (CTFPlayer *)enemyTeam->GetPlayer(i);
-
-			if ( !enemy->IsAlive() || !enemy->GetLastKnownArea() )
-				continue;
-
-			CTFNavArea *enemyArea = (CTFNavArea *)enemy->GetLastKnownArea();
-			if ( enemyArea->IsCompletelyVisible( area ) && !PointInClosedRespawnRoom( area->GetCenter() + Vector( 0, 0, 18 ), GetEnemyTeam( m_enemyTeamIndex ) ) )
-			{
-				// nearby area from which we can see the enemy team
-				m_vantageArea = area;
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	int m_enemyTeamIndex;
-	CTFNavArea *m_vantageArea;
-};
-
-
-//-----------------------------------------------------------------------------------------------------
 // Return a nearby area where we can see a member of the enemy team
-CTFNavArea *CTFBot::FindVantagePoint( float maxTravelDistance ) const
+CTFBotArea CTFBot::FindVantagePoint( float maxTravelDistance ) const
 {
-	CFindVantagePoint find( GetTeamNumber() == TF_TEAM_BLUE ? TF_TEAM_RED : TF_TEAM_BLUE );
-	SearchSurroundingAreas( GetLastKnownArea(), find, maxTravelDistance );
-	return find.m_vantageArea;
+	CUtlVector< CTFPlayer * > enemyVector;
+	CollectPlayers( &enemyVector, GetEnemyTeam( GetTeamNumber() ), COLLECT_ONLY_LIVING_PLAYERS );
+
+	CUtlVector< CTFBotArea > enemyAreaVector;
+	FOR_EACH_VEC( enemyVector, i )
+	{
+		const CTFBotArea enemyArea = GetAreaOf( enemyVector[i] );
+		if ( enemyArea )
+		{
+			enemyAreaVector.AddToTail( enemyArea );
+		}
+	}
+
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	CollectAreasAround( GetArea(), maxTravelDistance, FLT_MAX, FLT_MAX, &nearbyAreaVector );
+
+	int looksLeft = 400;
+	FOR_EACH_VEC( nearbyAreaVector, i )
+	{
+		const CTFBotArea &area = nearbyAreaVector[i].m_area;
+		if ( area->IsHarsh() || IsInClosedSpawnRoom( area ) )
+			continue;
+
+		FOR_EACH_VEC( enemyAreaVector, j )
+		{
+			if ( enemyAreaVector[j]->IsCompletelyVisible( area ) )
+				return area;
+
+			if ( --looksLeft <= 0 )
+				return NULL;
+		}
+	}
+	return NULL;
 }
 
 
@@ -6250,7 +6186,7 @@ bool CTFBot::ShouldFireCompressionBlast( void )
 // given period of time, but changes unpredictably each period.
 float CTFBot::TransientlyConsistentRandomValue( float period, int seedValue ) const
 {
-	CNavArea *area = GetLastKnownArea();
+	const CTFBotArea area = GetArea();
 	if ( !area )
 	{
 		return 0.0f;

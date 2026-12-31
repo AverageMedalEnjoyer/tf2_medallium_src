@@ -132,7 +132,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 		 !me->IsMiniBoss() &&					// No MVM giants
 		 !me->HasTheFlag() )					// No MVM bomb carrier
 	{
-		CTFNavArea *myArea = me->GetLastKnownArea();
+		const CTFBotArea myArea = me->GetArea();
 		int spawnRoomFlag = ( me->GetTeamNumber() == TF_TEAM_RED ) ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
 		bool bInSpawnRoom = ( myArea && myArea->HasAttributeTF( spawnRoomFlag ) );
 
@@ -269,7 +269,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 // 		}
 	}
 
-	CTFNavArea *myArea = me->GetLastKnownArea();
+	const CTFBotArea myArea = me->GetArea();
 	int spawnRoomFlag = me->GetTeamNumber() == TF_TEAM_RED ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
 
 	// should I try to change class?
@@ -320,7 +320,7 @@ ActionResult< CTFBot >	CTFBotMainAction::Update( CTFBot *me, float interval )
 		}
 
 		// watch for bots that have fallen through the ground
-		if ( myArea && myArea->GetZ( me->GetAbsOrigin() ) - me->GetAbsOrigin().z > 100.0f )
+		if ( me->GetLastKnownArea() && me->GetLastKnownArea()->GetZ( me->GetAbsOrigin() ) - me->GetAbsOrigin().z > 100.0f )
 		{
 			if ( !m_undergroundTimer.HasStarted() )
 			{
@@ -1428,7 +1428,7 @@ QueryResultType CTFBotMainAction::ShouldAttack( const INextBot *meBot, const CKn
 	if ( g_pPopulationManager )
 	{
 		// if I'm in my spawn room, obey the population manager's attack restrictions
-		CTFNavArea *myArea = me->GetLastKnownArea();
+		const CTFBotArea myArea = me->GetArea();
 		int spawnRoomFlag = me->GetTeamNumber() == TF_TEAM_RED ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
 
 		if ( myArea && myArea->HasAttributeTF( spawnRoomFlag ) )
@@ -1452,7 +1452,7 @@ QueryResultType	CTFBotMainAction::ShouldHurry( const INextBot *meBot ) const
 	{
 		// if I'm in my spawn room, obey the population manager's attack restrictions
 		CTFBot *me = ToTFBot( meBot->GetEntity() );
-		CTFNavArea *myArea = me->GetLastKnownArea();
+		const CTFBotArea myArea = me->GetArea();
 		int spawnRoomFlag = me->GetTeamNumber() == TF_TEAM_RED ? TF_NAV_SPAWN_ROOM_RED : TF_NAV_SPAWN_ROOM_BLUE;
 
 		if ( myArea && myArea->HasAttributeTF( spawnRoomFlag ) )

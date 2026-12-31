@@ -364,6 +364,7 @@ public:
 	bool			FindOpening( const Vector &vecFeet, int iSquare, DynaStop_t &stop );
 	bool			IsLifted( int iSquare ) const;
 	int				WindStamp( void ) const		{ return m_nWindStamp; }
+	unsigned int	ShapeStamp( void ) const	{ return m_nShapeStamp; }
 
 	bool			Seed( const Vector &vecPoint );
 
@@ -377,7 +378,6 @@ public:
 	bool			IsOverGap( const Vector &vecFrom, const Vector &vecTo, float flOverZ );
 	void			ListDrops( CUtlVector< DynaDrop_t > &drops );
 	void			ListSwims( CUtlVector< DynaDrop_t > &swims );
-	void			ListAreas( const CUtlVector< Vector > &starts, CUtlVector< DynaArea_t > &areas, CUtlVector< DynaAreaLink_t > &links );
 	void			AddReach( CDynameshReach *pReach );
 	void			RemoveReach( CDynameshReach *pReach )	{ m_Reaching.FindAndRemove( pReach ); }
 	bool			IsWay( const DynaStop_t &from, const DynaStop_t &to );
@@ -400,6 +400,7 @@ public:
 
 private:
 	friend class CDynameshReach;
+	friend class CDynameshAreas;
 
 	void			CountBots( void );
 	void			Create( CBasePlayer *pBot );
@@ -588,6 +589,7 @@ private:
 	CUtlVector< DynaWind_t >	m_Winds;
 	float			m_flNextWind;
 	int				m_nWindStamp;
+	unsigned int	m_nShapeStamp;			// goes up when squares or hops change
 	CUtlVector< DynaPerch_t >	m_Perches;
 	float			m_flNextPerch;
 

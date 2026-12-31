@@ -745,6 +745,8 @@ $Project "Server (TF)"
 				
 				$File	"tf\bot\tf_bot.cpp"
 				$File	"tf\bot\tf_bot.h"
+				$File	"tf\bot\tf_bot_areas.cpp"
+				$File	"tf\bot\tf_bot_areas.h"
 				$File	"tf\bot\tf_bot_manager.cpp"
 				$File	"tf\bot\tf_bot_manager.h"
 				$File	"tf\bot\tf_bot_vision.cpp"
@@ -756,7 +758,6 @@ $Project "Server (TF)"
 				$File	"tf\bot\tf_bot_locomotion.cpp"
 				$File	"tf\bot\tf_bot_locomotion.h"
 				$File	"tf\bot\tf_bot_dynamesh.cpp"
-				$File	"tf\bot\tf_bot_dynamesh_areas.cpp"
 			}
 
 			$Folder	"Dynamesh"

@@ -8,7 +8,7 @@
 
 #include "Path/NextBotPathFollow.h"
 
-Vector SelectSpotOnControlPoint( CTeamControlPoint *point );
+Vector SelectSpotOnControlPoint( CTFBot *me, CTeamControlPoint *point );
 
 class CTFBotCapturePoint : public Action< CTFBot >
 {
@@ -34,9 +34,9 @@ private:
 	PathFollower m_path;
 	CountdownTimer m_repathTimer;
 
-	CTFNavArea *m_guardArea;
+	CTFBotArea m_guardArea;
 	CountdownTimer m_guardTimer;
-	CTFNavArea *SelectAreaToGuardFrom( CTFBot *me, CTeamControlPoint *point ) const;
+	CTFBotArea SelectAreaToGuardFrom( CTFBot *me, CTeamControlPoint *point ) const;
 };
 
 #endif // TF_BOT_CAPTURE_POINT_H

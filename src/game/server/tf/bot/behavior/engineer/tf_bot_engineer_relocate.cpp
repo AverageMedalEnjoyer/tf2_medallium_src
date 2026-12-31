@@ -37,7 +37,7 @@ bool IsEngineerNestOutOfPosition( CTFBot *me, const Vector &nest )
 
 		Vector bombPos;
 		bool isBombCarried;
-		return FindActiveBomb( &bombPos, &isBombCarried ) && ( nest - bombPos ).IsLengthGreaterThan( maxBombRange );
+		return FindActiveBomb( me, &bombPos, &isBombCarried ) && ( nest - bombPos ).IsLengthGreaterThan( maxBombRange );
 	}
 
 	if ( TFGameRules()->IsPVEModeActive() || TFGameRules()->State_Get() != GR_STATE_RND_RUNNING )
@@ -70,28 +70,25 @@ bool FindBetterTeleportEntranceSpot( CTFBot *me, Vector *spotOut )
 	if ( !entrance || entrance->IsCarried() || TFGameRules()->IsPVEModeActive() || TFGameRules()->IsInTraining() )
 		return false;
 
-	entrance->UpdateLastKnownArea();
-	CNavArea *entranceArea = entrance->GetLastKnownArea();
+	const CTFBotArea entranceArea = me->GetAreaOf( entrance );
 	if ( !entranceArea )
 		return false;
 
-	CUtlVector< CTFNavArea * > spawnVector;
+	CUtlVector< CTFBotArea > spawnVector;
 	if ( me->GetSpawnArea() && gpGlobals->curtime - me->GetSpawnTime() < justSpawnedTime )
 	{
 		spawnVector.AddToTail( me->GetSpawnArea() );
 	}
 	else
 	{
-		spawnVector.AddVectorToTail( *TheTFNavMesh()->GetSpawnRoomExitAreas( me->GetTeamNumber() ) );
+		me->CollectSpawnExits( me->GetTeamNumber(), false, &spawnVector );
 	}
 
-	CTFNavArea *spawnArea = NULL;
+	CTFBotArea spawnArea;
 	float bestRange = FLT_MAX;
-	CTFBotPathCost cost( me, FASTEST_ROUTE );
-
 	for( int i=0; i<spawnVector.Count(); ++i )
 	{
-		if ( NavAreaTravelDistance( spawnVector[i], entranceArea, cost, maxTravel ) >= 0.0f )
+		if ( me->GetTravelDistance( spawnVector[i], entranceArea, maxTravel ) >= 0.0f )
 			return false;
 
 		const float range = me->GetRangeTo( spawnVector[i]->GetCenter() );
@@ -106,8 +103,8 @@ bool FindBetterTeleportEntranceSpot( CTFBot *me, Vector *spotOut )
 		return false;
 
 	const float stepHeight = me->GetLocomotionInterface()->GetStepHeight();
-	CUtlVector< CNavArea * > nearbyVector;
-	CollectSurroundingAreas( &nearbyVector, spawnArea, maxTravel, stepHeight, stepHeight );
+	CUtlVector< CTFBotAreaNearby > nearbyVector;
+	me->CollectAreasAround( spawnArea, maxTravel, stepHeight, stepHeight, &nearbyVector );
 
 	const float idealRange = 250.0f;
 	float exitTravel = -1.0f;
@@ -115,17 +112,17 @@ bool FindBetterTeleportEntranceSpot( CTFBot *me, Vector *spotOut )
 
 	for( int i=0; i<nearbyVector.Count(); ++i )
 	{
-		CTFNavArea *area = (CTFNavArea *)nearbyVector[i];
+		const CTFBotArea &area = nearbyVector[i].m_area;
 		if ( area->HasAttributeTF( TF_NAV_SPAWN_ROOM_RED | TF_NAV_SPAWN_ROOM_BLUE ) || area->IsBlocked( me->GetTeamNumber() ) || me->IsInClosedSpawnRoom( area ) )
 			continue;
 
 		if ( exitTravel < 0.0f )
 		{
 			// they're sorted by how far they are
-			exitTravel = area->GetCostSoFar();
+			exitTravel = nearbyVector[i].m_travel;
 		}
 
-		const float score = fabs( area->GetCostSoFar() - exitTravel - idealRange );
+		const float score = fabs( nearbyVector[i].m_travel - exitTravel - idealRange );
 		if ( score >= bestScore )
 			continue;
 

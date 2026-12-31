@@ -36,9 +36,9 @@ private:
 	CountdownTimer m_lookAroundTimer;
 	CountdownTimer m_idleTimer;
 
-	CTFNavArea *m_defenseArea;
+	CTFBotArea m_defenseArea;
 	CHandle< CTeamControlPoint > m_defensePoint;
-	CTFNavArea *SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point );
+	CTFBotArea SelectAreaToDefendFrom( CTFBot *me, CTeamControlPoint *point );
 
 	bool IsPointThreatened( CTFBot *me, CTeamControlPoint *point ) const;
 	bool WillBlockCapture( CTFBot *me, CTeamControlPoint *point ) const;

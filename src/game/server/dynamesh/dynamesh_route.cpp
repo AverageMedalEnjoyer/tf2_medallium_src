@@ -211,6 +211,15 @@ void CDynameshRoute::HeldUp( void )
 	m_flNearest = FLT_MAX;
 }
 
+bool CDynameshRoute::FindEnd( Vector &vecEnd ) const
+{
+	if ( !m_Stops.Count() )
+		return false;
+
+	vecEnd = m_Stops.Tail().m_vecPos;
+	return true;
+}
+
 float CDynameshRoute::DistanceLeft( const Vector &vecFrom ) const
 {
 	if ( !HasRoute() )
@@ -1317,7 +1326,8 @@ bool CDynameshRoute::Follow( CBasePlayer *pBot, const Vector &vecGoal, DynaSteer
 			LookOverhead();
 	}
 
-	if ( !m_bWaiting && flNow >= m_flNextAsk && bSettled )
+	const bool bNewGoal = flGoalMoved > 300.0f && flNow > m_flPlanned + 0.2f && ( m_bFailed || flGoalMoved > 0.5f * DistanceLeft( vecFeet ) );
+	if ( !m_bWaiting && ( flNow >= m_flNextAsk || bNewGoal ) && bSettled )
 	{
 		bool bAsk = m_bReplan || ( !HasRoute() && !bAtEnd ) || ( m_bGasps ? !m_bForAir || !HasRoute() : m_bForAir && pBot->GetWaterLevel() < WL_Eyes );
 		if ( !bAsk && flGoalMoved > 48.0f )

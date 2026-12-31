@@ -16002,6 +16002,8 @@ void CTFPlayer::OnMyWeaponFired( CBaseCombatWeapon *weapon )
 		// important to keep this at one second, so rate cvars make sense (units/sec)
 		m_inCombatThrottleTimer.Start( 1.0f );
 
+		TFBotAreas_OnCombat( GetAbsOrigin(), 1 );
+
 		// only search up/down StepHeight as a cheap substitute for line of sight
 		CUtlVector< CNavArea * > nearbyAreaVector;
 		CollectSurroundingAreas( &nearbyAreaVector, GetLastKnownArea(), tf_nav_in_combat_range.GetFloat(), StepHeight, StepHeight );

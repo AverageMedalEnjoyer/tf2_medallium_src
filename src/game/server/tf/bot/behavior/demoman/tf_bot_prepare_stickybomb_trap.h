@@ -28,14 +28,14 @@ public:
 
 	struct BombTargetArea
 	{
-		CTFNavArea *m_area;
+		CTFBotArea m_area;
 		int m_count;
 	};
 
 private:
 	bool m_isFullReloadNeeded;
 
-	CTFNavArea *m_myArea;
+	CTFBotArea m_myArea;
 
 	CUtlVector< BombTargetArea > m_bombTargetAreaVector;
 	void InitBombTargetAreas( CTFBot *me );

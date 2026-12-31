@@ -69,14 +69,16 @@ ActionResult< CTFBot >	CTFBotEngineerBuildSentryGun::OnStart( CTFBot *me, Action
 	{
 		DropToGround( &m_sentryBuildLocation );
 
-		Vector forward;
-		AngleVectors( QAngle( 0, m_sentryYaw, 0 ), &forward );
-		m_standLocation = m_sentryBuildLocation - EngineerBlueprintRange * forward;
-
-		const Vector waist( 0, 0, HalfHumanHeight );
-		if ( !DropToGround( &m_standLocation ) ||
-			 fabs( m_standLocation.z - m_sentryBuildLocation.z ) > HalfHumanHeight ||
-			 !me->IsLineOfFireClear( m_standLocation + waist, m_sentryBuildLocation + waist ) )
+		// a Sentry turns all the way around, so any side with room to stand will do
+		static const float turns[] = { 0.0f, 45.0f, -45.0f, 90.0f, -90.0f, 135.0f, -135.0f, 180.0f };
+		const float yaw = m_sentryYaw;
+		bool canStand = false;
+		for( int i=0; i<( m_sentryBuildHint == NULL ? ARRAYSIZE( turns ) : 1 ) && !canStand; ++i )
+		{
+			m_sentryYaw = yaw + turns[i];
+			canStand = FindStandLocation( me );
+		}
+		if ( !canStand )
 		{
 			GiveUpOnPreciseSpot();
 		}
@@ -86,6 +88,28 @@ ActionResult< CTFBot >	CTFBotEngineerBuildSentryGun::OnStart( CTFBot *me, Action
 	m_path.SetGoalTolerance( arriveRange );
 
 	return Continue();
+}
+
+
+//---------------------------------------------------------------------------------------------
+bool CTFBotEngineerBuildSentryGun::FindStandLocation( CTFBot *me )
+{
+	Vector forward;
+	AngleVectors( QAngle( 0, m_sentryYaw, 0 ), &forward );
+	m_standLocation = m_sentryBuildLocation - EngineerBlueprintRange * forward;
+
+	const Vector waist( 0, 0, HalfHumanHeight );
+	if ( !DropToGround( &m_standLocation ) ||
+		 fabs( m_standLocation.z - m_sentryBuildLocation.z ) > HalfHumanHeight ||
+		 !me->IsLineOfFireClear( m_standLocation + waist, m_sentryBuildLocation + waist ) )
+	{
+		return false;
+	}
+
+	trace_t tr;
+	const Vector above( 0, 0, StepHeight );
+	UTIL_TraceHull( m_standLocation + above, m_standLocation + above, VEC_HULL_MIN, VEC_DUCK_HULL_MAX, MASK_PLAYERSOLID, me, COLLISION_GROUP_PLAYER_MOVEMENT, &tr );
+	return !tr.startsolid;
 }
 
 
@@ -225,10 +249,11 @@ void CTFBotEngineerBuildSentryGun::PlaceSentryNearby( CTFBot *me )
 
 	if ( m_needToAimSentry )
 	{
-		CTFNavArea *myArea = (CTFNavArea *)me->GetLastKnownArea();
+		const CTFBotArea myArea = me->GetArea();
 		if ( myArea )
 		{
-			const CUtlVector< CTFNavArea * > &invasionVector = myArea->GetEnemyInvasionAreaVector( me->GetTeamNumber() );
+			CUtlVector< CTFBotArea > invasionVector;
+			myArea->CollectEnemyInvasionAreas( me->GetTeamNumber(), &invasionVector );
 
 			if ( invasionVector.Count() > 0 )
 			{

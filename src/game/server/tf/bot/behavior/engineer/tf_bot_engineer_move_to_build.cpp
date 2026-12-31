@@ -34,7 +34,7 @@ ConVar tf_bot_debug_sentry_placement( "tf_bot_debug_sentry_placement", "0", FCVA
 //--------------------------------------------------------------------------------------------------------
 static Vector s_pointCentroid;
 
-int CompareRangeToPoint( CTFNavArea * const *area1, CTFNavArea * const *area2 )
+int CompareRangeToPoint( const CTFBotArea *area1, const CTFBotArea *area2 )
 {
 	float d1 = ( (*area1)->GetCenter() - s_pointCentroid ).LengthSqr();
 	float d2 = ( (*area2)->GetCenter() - s_pointCentroid ).LengthSqr();
@@ -80,7 +80,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 	m_sentryAreaVector.RemoveAll();
 	m_totalSurfaceArea = 0.0f;
 
-	CUtlVector< CTFNavArea * > pointAreaVector;
+	CUtlVector< CTFBotArea > pointAreaVector;
 	Vector pointCentroid = vec3_origin;
 	float pointEnemyIncursion = 0.0f;
 	int i;
@@ -92,7 +92,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 	if ( zone )
 	{
 		// NOTE: Not strictly the right thing - should defend location of our team's flag
-		CTFNavArea *zoneArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( zone->WorldSpaceCenter(), false, 500.0f, true );
+		const CTFBotArea zoneArea = me->GetAreaAt( zone->WorldSpaceCenter(), 500.0f );
 		if ( zoneArea )
 		{
 			pointAreaVector.AddToTail( zoneArea );
@@ -117,7 +117,7 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 		{
 			Vector checkpointPos = ( myTeam == TF_TEAM_BLUE ) ? GetEngineerNestAnchor( me ) : trainWatcher->GetNextCheckpointPosition();
 
-			CTFNavArea *checkpointArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( checkpointPos, false, 500.0f, true );
+			const CTFBotArea checkpointArea = me->GetAreaAt( checkpointPos, 500.0f );
 			if ( checkpointArea )
 			{
 				pointAreaVector.AddToTail( checkpointArea );
@@ -133,18 +133,11 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 		if ( !ctrlPoint )
 			return;
 
-		const CUtlVector< CTFNavArea * > *ctrlPointAreaVector = TheTFNavMesh()->GetControlPointAreas( ctrlPoint->GetPointIndex() );
-
-		if ( ctrlPointAreaVector )
+		me->CollectPointAreas( ctrlPoint, &pointAreaVector );
+		for( i=0; i<pointAreaVector.Count(); ++i )
 		{
-			for( i=0; i<ctrlPointAreaVector->Count(); ++i )
-			{
-				CTFNavArea *area = ctrlPointAreaVector->Element(i);
-
-				pointAreaVector.AddToTail( area );
-				pointCentroid += area->GetCenter();
-				pointEnemyIncursion += area->GetIncursionDistance( enemyTeam );
-			}
+			pointCentroid += pointAreaVector[i]->GetCenter();
+			pointEnemyIncursion += pointAreaVector[i]->GetIncursionDistance( enemyTeam );
 		}
 	}
 
@@ -156,60 +149,51 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 
 
 	// collect all areas that can see the point
-	CUtlVector< CTFNavArea * > exposedAreaVector;
-	for( i=0; i<pointAreaVector.Count(); ++i )
+	CUtlVector< CTFBotArea > exposedAreaVector;
+	const float sentryEyeHeight = 60.0f;
+	const float pointFlagHeight = 70.0f; // 100.0f;
+	const float farthestSight = SENTRY_MAX_RANGE * 2.0f;
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( pointAreaVector[0], farthestSight * 2.0f, FLT_MAX, FLT_MAX, &nearbyAreaVector );
+	for( i=0; i<nearbyAreaVector.Count(); ++i )
 	{
-		CTFAreaCollector collect;
-		pointAreaVector[i]->ForAllPotentiallyVisibleAreas( collect );
+		const CTFBotArea &visibleArea = nearbyAreaVector[i].m_area;
 
-		for( int j=0; j<collect.m_vector.Count(); ++j )
+		if ( visibleArea->GetIncursionDistance( myTeam ) < 0 || visibleArea->GetIncursionDistance( enemyTeam ) < 0 || !me->IsAreaUsable( visibleArea ) )
+			continue;
+
+		if ( ( visibleArea->GetCenter() - pointCentroid ).IsLengthGreaterThan( farthestSight ) )
+			continue;
+
+		if ( TFGameRules()->IsInKothMode() )
 		{
-			CTFNavArea *visibleArea = collect.m_vector[j];
-
-
-			if ( visibleArea->GetIncursionDistance( myTeam ) < 0 || visibleArea->GetIncursionDistance( enemyTeam ) < 0 )
+			// ignore areas the enemy can reach first
+			if ( visibleArea->GetIncursionDistance( myTeam ) >= visibleArea->GetIncursionDistance( enemyTeam ) )
 				continue;
-
-			if ( TFGameRules()->IsInKothMode() )
-			{
-				// ignore areas the enemy can reach first
-				if ( visibleArea->GetIncursionDistance( myTeam ) >= visibleArea->GetIncursionDistance( enemyTeam ) )
-					continue;
-			}
-
-// incursion flow is badly behaved at cap #1, stage #2 in dustbowl
-// 			else
-// 			{
-// 				if ( pointEnemyIncursion > visibleArea->GetIncursionDistance( enemyTeam ) )
-// 					continue;
-// 			}
-
-			if ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP )
-			{
-				// don't build directly on the point
-				if ( visibleArea->HasAttributeTF( TF_NAV_CONTROL_POINT ) )
-					continue;
-
-				// ignore areas below the point
-				const float tooFarBelow = 150.0f;
-				if ( visibleArea->GetCenter().z < pointCentroid.z - tooFarBelow )
-					continue;
-
-				// ignore areas too far from the point for the sentry gun to reach
-				const float tolerance = 1.1f;
-				if ( ( visibleArea->GetCenter() - pointCentroid ).IsLengthGreaterThan( SENTRY_MAX_RANGE * tolerance ) )
-					continue;
-			}
-
-			// ignore areas that don't have clear line of FIRE (not sight)
-			const float sentryEyeHeight = 60.0f;
-			const float pointFlagHeight = 70.0f; // 100.0f;
-			if ( !me->IsLineOfFireClear( visibleArea->GetCenter() + Vector( 0, 0, sentryEyeHeight ), pointCentroid + Vector( 0, 0, pointFlagHeight ) ) )
-				continue;
-
-			if ( !exposedAreaVector.HasElement( visibleArea ) )
-				exposedAreaVector.AddToTail( visibleArea );
 		}
+
+		if ( TFGameRules()->GetGameType() == TF_GAMETYPE_CP )
+		{
+			// don't build directly on the point
+			if ( visibleArea->HasAttributeTF( TF_NAV_CONTROL_POINT ) )
+				continue;
+
+			// ignore areas below the point
+			const float tooFarBelow = 150.0f;
+			if ( visibleArea->GetCenter().z < pointCentroid.z - tooFarBelow )
+				continue;
+
+			// ignore areas too far from the point for the sentry gun to reach
+			const float tolerance = 1.1f;
+			if ( ( visibleArea->GetCenter() - pointCentroid ).IsLengthGreaterThan( SENTRY_MAX_RANGE * tolerance ) )
+				continue;
+		}
+
+		// ignore areas that don't have clear line of FIRE (not sight)
+		if ( !me->IsLineOfFireClear( visibleArea->GetCenter() + Vector( 0, 0, sentryEyeHeight ), pointCentroid + Vector( 0, 0, pointFlagHeight ) ) )
+			continue;
+
+		exposedAreaVector.AddToTail( visibleArea );
 	}
 
 	// keep the farthest away areas
@@ -217,10 +201,10 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 	s_pointCentroid = pointCentroid;
 	exposedAreaVector.Sort( CompareRangeToPoint );
 
-	CUtlVector< CTFNavArea * > crowdedAreaVector;
+	CUtlVector< CTFBotArea > crowdedAreaVector;
 	for( i=0; i<exposedAreaVector.Count() * keepRatio; ++i )
 	{
-		CTFNavArea *usableArea = exposedAreaVector[i];
+		const CTFBotArea &usableArea = exposedAreaVector[i];
 
 		if ( IsNearFriendlySentry( me, usableArea->GetCenter() ) )
 		{
@@ -240,20 +224,20 @@ void CTFBotEngineerMoveToBuild::CollectBuildAreas( CTFBot *me )
 	// calculate total surface area
 	FOR_EACH_VEC( m_sentryAreaVector, it )
 	{
-		CTFNavArea *area = m_sentryAreaVector[ it ];
+		const CTFBotArea &area = m_sentryAreaVector[ it ];
 
 		m_totalSurfaceArea += area->GetSizeX() * area->GetSizeY();
 
 		if ( tf_bot_debug_sentry_placement.GetBool() )
 		{
-			TheNavMesh->AddToSelectedSet( area );
+			NDebugOverlay::Cross3D( area->GetCenter(), 16.0f, 0, 255, 0, true, 60.0f );
 		}
 	}
 }
 
 
 //---------------------------------------------------------------------------------------------
-bool FindActiveBomb( Vector *bombPos, bool *isCarried )
+bool FindActiveBomb( CTFBot *me, Vector *bombPos, bool *isCarried )
 {
 	for( int i=0; i<ICaptureFlagAutoList::AutoList().Count(); ++i )
 	{
@@ -274,7 +258,7 @@ bool FindActiveBomb( Vector *bombPos, bool *isCarried )
 			*isCarried = false;
 		}
 
-		if ( !IsPointInsideInvaderSpawnRoom( *bombPos ) && !IsNavAreaInsideInvaderSpawnRoom( TheNavMesh->GetNearestNavArea( *bombPos ) ) )
+		if ( !IsPointInsideInvaderSpawnRoom( *bombPos ) && !IsAreaInsideInvaderSpawnRoom( me->GetAreaAt( *bombPos, 1000.0f ) ) )
 			return true;
 	}
 
@@ -283,15 +267,14 @@ bool FindActiveBomb( Vector *bombPos, bool *isCarried )
 
 
 //---------------------------------------------------------------------------------------------
-static CTFNavArea *SelectRandomAreaNear( CTFBot *me, const Vector &pos, float minRange, float maxRange )
+static CTFBotArea SelectRandomAreaNear( CTFBot *me, const Vector &pos, float minRange, float maxRange )
 {
 	Vector dir;
 	AngleVectors( QAngle( 0, RandomFloat( 0.0f, 360.0f ), 0 ), &dir );
 
 	const float searchRange = 700.0f;
-	CTFNavArea *area = (CTFNavArea *)TheNavMesh->GetNearestNavArea( pos + RandomFloat( minRange, maxRange ) * dir, false, searchRange );
-
-	if ( IsNavAreaInsideInvaderSpawnRoom( area ) || IsPointInsideInvaderSpawnRoom( area->GetCenter() ) )
+	const CTFBotArea area = me->GetAreaAt( pos + RandomFloat( minRange, maxRange ) * dir, searchRange );
+	if ( IsAreaInsideInvaderSpawnRoom( area ) || IsPointInsideInvaderSpawnRoom( area->GetCenter() ) )
 		return NULL;
 
 	if ( !IsBuildingSpaceClear( me, OBJ_SENTRYGUN, area->GetCenter() ) )
@@ -335,7 +318,7 @@ Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) c
 	Vector bombPos;
 	bool isBombCarried;
 
-	if ( ( m_isRelocating || !me->GetObjectOfType( OBJ_DISPENSER ) ) && FindActiveBomb( &bombPos, &isBombCarried ) )
+	if ( ( m_isRelocating || !me->GetObjectOfType( OBJ_DISPENSER ) ) && FindActiveBomb( me, &bombPos, &isBombCarried ) )
 	{
 		const float minRange = isBombCarried ? 450.0f : 0.0f;
 		const float maxRange = isBombCarried ? 850.0f : 400.0f;
@@ -343,7 +326,7 @@ Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) c
 		const int maxBombTries = 48;
 		for( int i=0; i<maxBombTries; ++i )
 		{
-			CTFNavArea *area = SelectRandomAreaNear( me, bombPos, minRange, maxRange );
+			const CTFBotArea area = SelectRandomAreaNear( me, bombPos, minRange, maxRange );
 
 			if ( area )
 				return area->GetCenter();
@@ -365,7 +348,7 @@ Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) c
 	{
 		room = roomVector[ RandomInt( 0, roomVector.Count()-1 ) ];
 
-		CTFNavArea *area = SelectRandomAreaNear( me, room->WorldSpaceCenter(), 420.0f, 1100.0f );
+		const CTFBotArea area = SelectRandomAreaNear( me, room->WorldSpaceCenter(), 420.0f, 1100.0f );
 		if ( !area )
 			continue;
 
@@ -383,7 +366,7 @@ Vector CTFBotEngineerMoveToBuild::SelectMvMDefenderBuildLocation( CTFBot *me ) c
 		const int maxHatchTries = 48;
 		for( int i=0; i<maxHatchTries; ++i )
 		{
-			CTFNavArea *area = SelectRandomAreaNear( me, hatch->WorldSpaceCenter(), 200.0f, 600.0f );
+			const CTFBotArea area = SelectRandomAreaNear( me, hatch->WorldSpaceCenter(), 200.0f, 600.0f );
 			if ( area )
 				return area->GetCenter();
 		}
@@ -496,7 +479,7 @@ void CTFBotEngineerMoveToBuild::SelectBuildLocation( CTFBot *me )
 		float soFar = 0.0f;
 		FOR_EACH_VEC( m_sentryAreaVector, sit )
 		{
-			CTFNavArea *area = m_sentryAreaVector[ sit ];
+			const CTFBotArea &area = m_sentryAreaVector[ sit ];
 
 			soFar += area->GetSizeX() * area->GetSizeY();
 

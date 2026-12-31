@@ -217,71 +217,35 @@ QueryResultType CTFBotPayloadGuard::ShouldHurry( const INextBot *bot ) const
 
 
 //---------------------------------------------------------------------------------------------
-class CCollectPayloadGuardVantagePoints : public ISearchSurroundingAreasFunctor
-{
-public:
-	CCollectPayloadGuardVantagePoints( CTFBot *me, CBaseEntity *cart )
-	{
-		m_me = me;
-		m_cart = cart;
-	}
-
-	virtual bool operator() ( CNavArea *baseArea, CNavArea *priorArea, float travelDistanceSoFar )
-	{
-		CTFNavArea *area = (CTFNavArea *)baseArea;
-
-		if ( m_me->IsInClosedSpawnRoom( area ) )
-			return true;
-
-		// TODO: only use areas that are at/farther along than the payload
-
-		trace_t trace;
-		NextBotTraceFilterIgnoreActors filter( NULL, COLLISION_GROUP_NONE );
-
-		const int tryCount = 3;
-
-		for( int i=0; i<tryCount; ++i )
-		{
-			Vector spot = area->GetRandomPoint();
-			Vector eyeSpot = Vector( spot.x, spot.y, spot.z + HumanEyeHeight );
-
-			UTIL_TraceLine( eyeSpot, m_cart->WorldSpaceCenter(), MASK_SOLID_BRUSHONLY, &filter, &trace );
-
-			if ( !trace.DidHit() || trace.m_pEnt == m_cart )
-			{
-				m_vantagePointVector.AddToTail( spot );
-
-				if ( tf_bot_debug_payload_guard_vantage_points.GetBool() )
-				{
-					NDebugOverlay::Cross3D( spot, 5.0f, 255, 0, 255, true, 120.0f );
-				}
-			}
-		}
-
-		return true;
-	}
-
-	CTFBot *m_me;
-	CBaseEntity *m_cart;
-	CUtlVector< Vector > m_vantagePointVector;
-};
-
-
-//---------------------------------------------------------------------------------------------
 //
 // Find a tactically advantageous area where we can see the payload
 //
 Vector CTFBotPayloadGuard::FindVantagePoint( CTFBot *me, CBaseEntity *cart )
 {
-	CTFNavArea *cartArea = (CTFNavArea *)TheNavMesh->GetNearestNavArea( cart );
+	CUtlVector< CTFBotAreaNearby > nearbyAreaVector;
+	me->CollectAreasAround( me->GetAreaAt( cart->GetAbsOrigin() ), tf_bot_payload_guard_range.GetFloat(), FLT_MAX, FLT_MAX, &nearbyAreaVector );
 
-	CCollectPayloadGuardVantagePoints collect( me, cart );
-	SearchSurroundingAreas( cartArea, collect, tf_bot_payload_guard_range.GetFloat() );
+	// TODO: only use areas that are at/farther along than the payload
+	const int maxTries = 60;
+	for( int i=0; i<maxTries && nearbyAreaVector.Count(); ++i )
+	{
+		const CTFBotArea &area = nearbyAreaVector[ RandomInt( 0, nearbyAreaVector.Count()-1 ) ].m_area;
+		if ( area->IsHarsh() || me->IsInClosedSpawnRoom( area ) )
+			continue;
 
-	if ( collect.m_vantagePointVector.Count() == 0 )
-		return cart->WorldSpaceCenter();
-
-	int which = RandomInt( 0, collect.m_vantagePointVector.Count()-1 );
-	return collect.m_vantagePointVector[ which ];
+		const Vector spot = area->GetRandomPoint();
+		NextBotTraceFilterIgnoreActors filter( NULL, COLLISION_GROUP_NONE );
+		trace_t trace;
+		UTIL_TraceLine( spot + Vector( 0, 0, HumanEyeHeight ), cart->WorldSpaceCenter(), MASK_SOLID_BRUSHONLY, &filter, &trace );
+		if ( !trace.DidHit() || trace.m_pEnt == cart )
+		{
+			if ( tf_bot_debug_payload_guard_vantage_points.GetBool() )
+			{
+				NDebugOverlay::Cross3D( spot, 5.0f, 255, 0, 255, true, 120.0f );
+			}
+			return spot;
+		}
+	}
+	return cart->WorldSpaceCenter();
 }
 

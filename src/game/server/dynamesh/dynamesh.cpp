@@ -135,6 +135,11 @@ bool Dynamesh_IsComplete( void )
 	return g_Dynamesh.IsComplete();
 }
 
+unsigned int Dynamesh_ShapeStamp( void )
+{
+	return g_Dynamesh.ShapeStamp();
+}
+
 bool Dynamesh_IsUpToDate( void )
 {
 	return g_Dynamesh.IsUpToDate();
@@ -242,6 +247,7 @@ CDynamesh::CDynamesh() : CAutoGameSystemPerFrame( "CDynamesh" )
 	m_iSearchStart = -1;
 	m_flNextHurt = m_flNextWind = m_flNextWindLink = 0.0f;
 	m_nWindStamp = 0;
+	m_nShapeStamp = 0;
 	m_pSearching = NULL;
 	m_nSearch = 0;
 	m_iSearchGoal = m_iSearchNearest = -1;
@@ -302,6 +308,7 @@ void CDynamesh::Create( CBasePlayer *pBot )
 	m_flLeap = m_Mover.m_flSpeed * 0.85f * flUp * 2.0f;
 
 	m_bActive = true;
+	m_nShapeStamp = 0;
 	m_flTickCost = m_flWorstTick = m_flSearchCost = 0.0;
 	m_flWorstReset = 0.0f;
 	m_nSearches = m_nTraces = m_nExplored = m_nMovedOver = 0;

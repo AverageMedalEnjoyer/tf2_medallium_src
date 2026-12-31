@@ -124,6 +124,7 @@ public:
 	virtual const Data &GetCursorData( void ) const;	// return path state at the current cursor position
 
 	virtual bool IsValid( void ) const;
+	bool IsWithoutNav( void ) const						{ return m_isWithoutNav; }
 	virtual void Invalidate( void );					// make path invalid (clear it)
 
 	virtual void Draw( const Path::Segment *start = NULL ) const;	// draw the path for debugging
@@ -161,18 +162,19 @@ public:
 
 		m_subject = subject;
 		
+		Vector reachable = subject->GetAbsOrigin();
+		if ( bot->CanPathWithoutNav( &reachable ) )
+		{
+			BuildDirectPath( bot, reachable );
+			return true;
+		}
+
 		const Vector &start = bot->GetPosition();
-		
+
 		CNavArea *startArea = bot->GetEntity()->GetLastKnownArea();
 		CNavArea *subjectArea = subject->GetLastKnownArea();
 		if ( !startArea || !subjectArea )
 		{
-			if ( bot->CanPathWithoutNav( subject->GetAbsOrigin() ) )
-			{
-				BuildTrivialPath( bot, subject->GetAbsOrigin() );
-				return true;
-			}
-
 			OnPathChanged( bot, NO_PATH );
 			return false;
 		}
@@ -276,17 +278,18 @@ public:
 
 		Invalidate();
 		
+		Vector reachable = goal;
+		if ( bot->CanPathWithoutNav( &reachable ) )
+		{
+			BuildDirectPath( bot, reachable );
+			return true;
+		}
+
 		const Vector &start = bot->GetPosition();
-		
+
 		CNavArea *startArea = bot->GetEntity()->GetLastKnownArea();
 		if ( !startArea )
 		{
-			if ( bot->CanPathWithoutNav( goal ) )
-			{
-				BuildTrivialPath( bot, goal );
-				return true;
-			}
-
 			OnPathChanged( bot, NO_PATH );
 			return false;
 		}
@@ -585,6 +588,7 @@ public:
 	 * Utility function for when start and goal are in the same area
 	 */
 	bool BuildTrivialPath( INextBot *bot, const Vector &goal );	
+	void BuildDirectPath( INextBot *bot, const Vector &goal );		// for bots that find the way themselves
 
 	/**
 	 * Determine exactly where the path goes between the given two areas
@@ -597,6 +601,7 @@ private:
 	enum { MAX_PATH_SEGMENTS = 256 };
 	Segment m_path[ MAX_PATH_SEGMENTS ];
 	int m_segmentCount;
+	bool m_isWithoutNav;
 
 	bool ComputePathDetails( INextBot *bot, const Vector &start );		// determine actual path positions 
 
@@ -752,6 +757,7 @@ inline bool Path::IsValid( void ) const
 inline void Path::Invalidate( void )
 {
 	m_segmentCount = 0;
+	m_isWithoutNav = false;
 
 	m_cursorPos = 0.0f;
 	

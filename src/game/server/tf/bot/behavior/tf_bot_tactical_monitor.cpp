@@ -277,8 +277,8 @@ ActionResult< CTFBot >	CTFBotTacticalMonitor::Update( CTFBot *me, float interval
 		CObjectTeleporter *nearbyTeleporter = FindNearbyTeleporter( me );
 		if ( nearbyTeleporter )
 		{
-			CTFNavArea *teleporterArea = (CTFNavArea *)TheTFNavMesh()->GetNearestNavArea( nearbyTeleporter );
-			CTFNavArea *myArea = (CTFNavArea *)me->GetLastKnownArea();
+			const CTFBotArea teleporterArea = me->GetAreaOf( nearbyTeleporter );
+			const CTFBotArea myArea = me->GetArea();
 
 			// only use teleporter if it is ahead of us
 			if ( teleporterArea && myArea && myArea->GetIncursionDistance( me->GetTeamNumber() ) < 350.0f + teleporterArea->GetIncursionDistance( me->GetTeamNumber() ) )
@@ -448,14 +448,13 @@ bool CTFBotTacticalMonitor::ShouldOpportunisticallyTeleport( CTFBot *me ) const
 
 
 //-----------------------------------------------------------------------------------------
-static bool DoesTeleporterSaveTime( CTFBot *me, CTFNavArea *myArea, CObjectTeleporter *entrance )
+static bool DoesTeleporterSaveTime( CTFBot *me, const CTFBotArea &myArea, CObjectTeleporter *entrance )
 {
 	CObjectTeleporter *exit = entrance->GetMatchingTeleporter();
 	if ( !exit )
 		return false;
 
-	exit->UpdateLastKnownArea();
-	CTFNavArea *exitArea = (CTFNavArea *)exit->GetLastKnownArea();
+	const CTFBotArea exitArea = me->GetAreaOf( exit );
 	if ( !exitArea )
 		return true;
 
@@ -475,17 +474,15 @@ CObjectTeleporter *CTFBotTacticalMonitor::FindNearbyTeleporter( CTFBot *me )
 
 	m_findTeleporterTimer.Start( RandomFloat( 1.0f, 2.0f ) );
 
-	CTFNavArea *myArea = (CTFNavArea *)me->GetLastKnownArea();
-	if ( myArea == NULL )
+	const CTFBotArea myArea = me->GetArea();
+	if ( !myArea )
 	{
 		return NULL;
 	}
 
-	CUtlVector< CNavArea * > nearbyAreaVector;
 	CUtlVector< CBaseObject * > objVector;
 	CUtlVector< CObjectTeleporter * > nearbyTeleporterEntranceVector;
 
-	CollectSurroundingAreas( &nearbyAreaVector, myArea, 1000.0f );
 	TheTFNavMesh()->CollectBuiltObjects( &objVector, me->GetTeamNumber() );
 
 	for( int j=0; j<objVector.Count(); ++j )
@@ -493,25 +490,11 @@ CObjectTeleporter *CTFBotTacticalMonitor::FindNearbyTeleporter( CTFBot *me )
 		if ( objVector[j]->GetType() == OBJ_TELEPORTER )
 		{
 			CObjectTeleporter *teleporter = (CObjectTeleporter *)objVector[j];
-
-			teleporter->UpdateLastKnownArea();
-
-			CNavArea *teleporterArea = teleporter->GetLastKnownArea();
-
-			if ( teleporter->IsEntrance() && teleporter->IsReady() && teleporterArea && DoesTeleporterSaveTime( me, myArea, teleporter ) )
+			const float nearbyRange = 1000.0f;
+			if ( teleporter->IsEntrance() && teleporter->IsReady() && me->IsRangeLessThan( teleporter, nearbyRange ) &&
+				 DoesTeleporterSaveTime( me, myArea, teleporter ) && me->GetTravelDistance( myArea, me->GetAreaOf( teleporter ), nearbyRange ) >= 0.0f )
 			{
-				// we've found a functional teleporter entrance - is it in our nearby area set?
-				for( int i=0; i<nearbyAreaVector.Count(); ++i )
-				{
-					CNavArea *nearbyArea = nearbyAreaVector[i];
-
-					if ( nearbyArea->GetID() == teleporterArea->GetID() )
-					{
-						// yes, it's nearby
-						nearbyTeleporterEntranceVector.AddToTail( teleporter );
-						break;
-					}
-				}
+				nearbyTeleporterEntranceVector.AddToTail( teleporter );
 			}
 		}
 	}
